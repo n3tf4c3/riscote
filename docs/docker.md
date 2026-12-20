@@ -62,7 +62,7 @@ Medição de 2026-10-21 no próprio Pi, sem mexer no jogo no ar:
 
 No Pi, cada sala custa cerca de 2% de um núcleo, umas três vezes o do PC. A memória não é o gargalo: são ~118 MB com 40 salas, para um limite de 384 MB.
 
-O padrão é **20 salas (100 jogadores)**, decisão do usuário em 2026-10-21. Pela medição, 30 salas ainda ficariam abaixo de ~60% de um núcleo, com tick máximo abaixo de 5 ms. O usuário preferiu ficar em 20, com mais folga para o chefe, a coleta de lixo e os containers do XBrainia.
+O padrão é **20 salas (100 jogadores)**, decisão do usuário em 2026-10-21. Pela medição, 30 salas ainda ficariam abaixo de ~60% de um núcleo, com tick máximo abaixo de 5 ms. O usuário preferiu ficar em 20, com mais folga para o chefe, a coleta de lixo e outros containers do host.
 
 Para subir o limite, meça de novo no Pi do mesmo jeito: `RISCOTE_MAX_ROOMS=0` e `RISCOTE_JOIN_LIMIT=0` no container de carga, que deve ser removido no fim.
 
@@ -95,7 +95,7 @@ Ver `docs/playtest-remoto.md`.
 
 ## Orange Pi
 
-Em uso desde 2026-10-20: Orange Pi 5 (`192.168.15.7`), conta de deploy `codex` (SSH só por chave, `~/.ssh/orangepi5-codex`), projeto em `/home/codex/riscote`. O Pi também roda os containers do XBrainia; as regras dele (baixo consumo, publicações em `127.0.0.1`, filtro nftables) estão em `xbrainia/AGENTS.md` e `xbrainia/docs/SEGURANCA-ORANGEPI.md`.
+Em uso desde 2026-10-20 em um Orange Pi 5 (`<HOST_IP>`), com conta dedicada de deploy (SSH só por chave, `~/.ssh/<chave-deploy>`), projeto em `/home/<DEPLOY_USER>/riscote`, baixo consumo, publicações restritas a `127.0.0.1` e filtro `nftables` no host.
 
 As imagens do riscote são construídas aqui e levadas prontas; o Pi só baixa a imagem oficial do `cloudflared` (`docker compose --profile dominio pull tunel-dominio`):
 
@@ -103,10 +103,10 @@ As imagens do riscote são construídas aqui e levadas prontas; o Pi só baixa a
 docker buildx build --platform linux/arm64 --target server -t riscote-server:arm64 --load .
 docker buildx build --platform linux/arm64 --target client -t riscote-client:arm64 --load .
 docker save --platform linux/arm64 -o riscote-arm64.tar riscote-server:arm64 riscote-client:arm64
-scp -i ~/.ssh/orangepi5-codex riscote-arm64.tar compose.yaml codex@192.168.15.7:riscote/
+scp -i ~/.ssh/<chave-deploy> riscote-arm64.tar compose.yaml <DEPLOY_USER>@<HOST_IP>:riscote/
 ```
 
-No Pi (`ssh -i ~/.ssh/orangepi5-codex codex@192.168.15.7`), confira o `sha256sum` do arquivo contra o do PC e então:
+No Pi (`ssh -i ~/.ssh/<chave-deploy> <DEPLOY_USER>@<HOST_IP>`), confira o `sha256sum` do arquivo contra o do PC e então:
 
 ```sh
 cd ~/riscote
@@ -123,7 +123,7 @@ Sem o perfil `dominio`, o túnel fica parado e o jogo só responde pelo encaminh
 Para jogar a partir do PC sem abrir nada na LAN, encaminhe as portas por SSH e use http://localhost:4173:
 
 ```powershell
-ssh -i ~/.ssh/orangepi5-codex -N -L 127.0.0.1:2567:127.0.0.1:2567 -L 127.0.0.1:4173:127.0.0.1:4173 codex@192.168.15.7
+ssh -i ~/.ssh/<chave-deploy> -N -L 127.0.0.1:2567:127.0.0.1:2567 -L 127.0.0.1:4173:127.0.0.1:4173 <DEPLOY_USER>@<HOST_IP>
 ```
 
 Lá as portas ficam em `127.0.0.1`. Não use `RISCOTE_BIND=0.0.0.0` no Pi: a entrada pública é o túnel (`--profile dominio`, com o `.env` em `~/riscote`).
