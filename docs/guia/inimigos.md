@@ -1,0 +1,54 @@
+# Fases e inimigos
+
+Regra completa da área; o resumo do que vale para qualquer tarefa está no `AGENTS.md` da raiz. Os caminhos seguem o texto original: sem `apps/` ou `packages/`, são relativos ao pacote de que se trata.
+
+- **Fases e inimigos.** Cada arena de capítulo traz um `Stage` (`arena.stage`): tipos em ordem de surgimento, habilidades ligadas, quantidade (`base + perPlayer × jogadores`), limite na tela, ritmo e borrão. Sem `stage` (testes, greybox), vale `DEFAULT_STAGE`, o comportamento anterior.
+  - Fase 1: traça e grampo (ou saltador), sem habilidade, com dicas de tiro e chute no cliente. Fase 2: mais tipos simples (saltador, fiandeira). Fase 3: tinteiro e as primeiras habilidades (bote, cuspe). Fase 4: tudo junto, com a borracha e a pancada.
+  - Inimigos novos em `world.ts`: grampo (corre reto, desce pelos vãos), fiandeira (sobe e desce num fio a partir dos pontos `A` do layout; encharcada, cai como bola), tinteiro (cospe uma gota rente ao chão, `World.spits`; pular escapa e um tiro desmancha) e borracha (apaga a tinta que vem de frente; de costas, girando ou com a bola, cai).
+  - `Enemy.skilled` liga a habilidade por inimigo; os fiapos do chefe repassam o capítulo (sem bote na fase 1 dele, com bote na 2, grampos na 3).
+  - Toda habilidade perigosa avisa antes: no mínimo 0,6 s; o cliente usa os mesmos tempos de `warnTimes`.
+  - Criaturas da Floresta (pedido do usuário em 2026-11-01: monstros característicos, com poderes diferentes, e não os do capítulo 1 com outra roupa). Cada uma tem o papel de um inimigo do caderno (`ENEMY_ROLE`, `enemyRole`), de quem herda o andar, a física e os quadros base, e um poder só dela, com aviso:
+    - lagarta-cereja (traça): metamorfose; com alguém a até `flySight`, vira casulo (`cocoonWarn`), sai borboleta voando atrás dele por `flyTime` sem entrar nos blocos e depois cai até pousar; encharcada no ar, vira bola;
+    - grilo-pulante (saltador): salto longo; a cada tantos saltos marca o ponto de quem está mais perto (`aimX`/`aimY`, sincronizados), avisa (`leapWarn`) e salta em arco até lá, mesmo em outro andar;
+    - pinha-corredora (grampo): semeia pinhões (`World.sprouts`) que brotam (`sproutWarn`) em brotos de espinho; um tiro de tinta arranca o broto;
+    - bicho-cesto (fiandeira): com alguém embaixo, treme no fio (`twigWarn`) e solta um graveto que cai reto;
+    - caracol-de-seiva (tinteiro): marca o ponto de quem está ao alcance, mesmo em outro andar (`lobWarn`), e joga a seiva em arco; ela só para no andar marcado;
+    - ouriço-escudo (borracha): a frente estoura a tinta; sempre (sem depender da fase) se enrola (`rollWarn`) e rola imune à tinta, e parado fica tonto (`dizzyTime`), quando a tinta pega de qualquer lado.
+    - Graveto e seiva são `Spit` com `kind` (`SPIT_*`) e gravidade; o tiro de tinta desmancha os dois.
+    - Na curva da Floresta, a fase 2 traz o cesto e o caracol sem poder; a 3 liga lagarta, caracol e pinha; a 4 traz o ouriço e liga grilo e cesto. O teste de progressão vale pelo papel de cada uma. Os fiapos do Apontador são lagartas e pinhas.
+    - Testes em `packages/shared/test/floresta.test.ts`.
+  - Criaturas da Biblioteca dos Sonhos (2026-11-01), no mesmo esquema:
+    - marca-página (traça): atalho; com alguém de pé a mais de `warpMin` e até `warpSight` células (mesmo em outro andar), marca um ponto de pé no andar dele a `warpGap` células (`aimX`/`aimY`), some parado (`warpWarn`) e aparece lá; quem pisou na marca no aviso é derrubado. O cliente não interpola esse salto (`Interpolator`, `snapDist`);
+    - dicionário (saltador): páginas soltas; a cada tantos saltos treme aberto (`pagesWarn`), salta alto e, no alto, solta `pagesCount` páginas que caem devagar (`pagesFall`), balançando;
+    - pergaminho (grampo): tapete; com alguém à frente no mesmo andar a até `unrollSight`, para (`unrollWarn`) e desenrola um tapete rente ao chão até `unrollReach` células ou o fim do chão (`unrollBox`, a ponta em `aimX`); pular por cima passa;
+    - morcego-de-biblioteca (fiandeira): mergulho; do fio, com alguém de pé embaixo e sem bloco no meio, abre as asas (`diveWarn`) com a marca no chão, mergulha até lá e volta para o fio;
+    - coruja-de-óculos (tinteiro): facho; com alguém em qualquer direção a até `beamSight` sem bloco no meio, marca a linha (`beamWarn`) e solta o facho por ela (`beamLine`, atravessa plataformas e para no bloco); quem sai da linha escapa;
+    - enciclopédia (borracha): fechada, a capa barra a tinta de frente; sempre (sem depender da fase), com alguém no mesmo andar, abre (`lettersWarn`), atira três letras em leque e fica aberta (`lettersRest`): aberta, a tinta pega de qualquer lado.
+    - Página e letra são `Spit` (`SPIT_PAGINA`, `SPIT_LETRA`); o tiro de tinta desmancha as duas.
+    - Na curva da Biblioteca, a fase 2 traz o morcego e a coruja sem poder; a 3 liga marca-página, coruja e pergaminho; a 4 traz a enciclopédia e liga dicionário e morcego. Os fiapos do Calhamaço são marca-páginas e pergaminhos.
+    - Testes em `packages/shared/test/biblioteca.test.ts`.
+  - Criaturas do Jardim das Lanternas (2026-11-01), no mesmo esquema:
+    - vaga-lume (traça): clarão; com alguém a até `flashSight`, acende parado (`flashWarn`) e solta um clarão em círculo de `flashRadius` (`circleHits`); escapa quem sai do círculo;
+    - sapo-bolha (saltador): bolha; a cada tantos saltos incha as bochechas (`bubbleWarn`) e sopra uma bolha (`SPIT_BOLHA`) que persegue devagar quem está mais perto (`bubbleSpeed`), atravessando as plataformas, por `bubbleLife`;
+    - besouro-do-orvalho (grampo): gota rolante; com alguém à frente no mesmo andar, para (`dewWarn`) e chuta uma gota (`SPIT_ORVALHO`) que rola pelo chão, cai pelos vãos para os andares de baixo e estoura na parede;
+    - sino-dos-ventos (fiandeira): balanço; com alguém de pé embaixo, treme e desce até o fim do fio (`swingWarn`) e balança como pêndulo (`swingAngle`, `swingPeriod`, `swingCount`), preso em `aimX`/`anchorY`;
+    - chafariz (tinteiro): jato; marca o chão de quem está de pé por perto, mesmo em outro andar (`geyserWarn`), e o jato sobe dali (`geyserBox`, `geyserHeight`, para em bloco);
+    - sombrinha (borracha): aberta, barra a tinta de frente; sempre, com alguém no mesmo andar, fecha (`parasolWarn`: fechada, a tinta pega de qualquer lado) e abre espirrando `parasolDrops` gotinhas (`SPIT_GOTINHA`) em leque para cima.
+    - Na curva do Jardim, a fase 2 traz o sino e o chafariz sem poder; a 3 liga vaga-lume, chafariz e besouro; a 4 traz a sombrinha e liga sapo e sino. Os fiapos do Regador são vaga-lumes e besouros.
+    - Testes em `packages/shared/test/jardim.test.ts`.
+  - Criaturas da Oficina Mágica (2026-11-01), no mesmo esquema:
+    - compasso (traça): giro; com alguém a até `compassSight`, crava a ponta (`compassWarn`) e gira a perna uma volta inteira (`compassReach`; a ponta da perna em `aimX`/`aimY`);
+    - molinha (saltador): ricochete; a cada tantos saltos encolhe (`springWarn`) e dispara reta para quem está mais perto, rebatendo nos blocos e paredes por `springTime`, atravessando plataformas;
+    - ímã-ferradura (grampo): parafusos; com alguém no mesmo andar, marca dois pontos no chão (`aimX` à esquerda, `aimY` à direita) e dois `SPIT_PARAFUSO` deslizam até ele;
+    - prumo (fiandeira): queda; com alguém de pé logo embaixo, treme (`plumbWarn`), despenca até o chão (`aimY`), solta uma onda curta (`World.shocks`) e sobe de volta;
+    - furadeira (tinteiro): broca; com alguém de pé no andar de cima, vai para baixo dele e dispara um `SPIT_BROCA` para cima, atravessando plataformas;
+    - martelo (borracha): a cabeça barra a tinta de frente; sempre, com alguém no mesmo andar, se ergue (`hammerWarn`: aberto à tinta) e bate: derruba quem está de pé no trecho de chão dele (`aimX` a `aimY`); quem está no ar escapa.
+    - Na curva da Oficina, a fase 2 traz o prumo e a furadeira sem poder; a 3 liga compasso, furadeira e ímã; a 4 traz o martelo e liga molinha e prumo. Os fiapos da Lapiseira são compassos e ímãs. Testes em `packages/shared/test/oficina.test.ts`.
+  - Criaturas do Castelo das Nuvens (2026-11-01), no mesmo esquema:
+    - raposa de origami (traça): rastro; fareja (`foxWarn`) e por `foxTime` vai atrás de onde o alvo esteve `foxDelay` segundos antes (`World.trails`, gravado no começo de cada passo), sem passar de `foxSpeed`, atravessando tudo; quem para é alcançado;
+    - balãozinho de origami (saltador): estouro; a cada tantos saltos incha (`balloonWarn`) e estoura em `shardCount` `SPIT_ESTILHACO` para todos os lados;
+    - aviãozinho de papel (grampo): voo; vendo alguém sem bloco no meio, mira (`planeWarn`, a marca em `aimX`/`aimY`) e voa reto até bater num bloco ou cansar, atravessando plataformas;
+    - móbile de estrelas (fiandeira): estrelas; com alguém na altura dele (`mobileHeight`), gira (`mobileWarn`) e atira um `SPIT_ESTRELA` para cada lado;
+    - cornetinha de papel (tinteiro): notas; com alguém no mesmo andar, sopra duas `SPIT_NOTA` que avançam em onda (`baseY`, `phase`, `noteWave`);
+    - torreão (borracha): o portão barra a tinta de frente; sempre, com alguém no mesmo andar, abre (`towerWarn`: aberto à tinta) e faz cair `SPIT_FLECHA` nas três marcas de `towerSpots`.
+    - Na curva do Castelo, a fase 2 traz o móbile e a cornetinha sem poder; a 3 liga raposa, cornetinha e avião; a 4 traz o torreão e liga balãozinho e móbile (`skillCdMult` 0,85, o mais duro). Os fiapos do Dragão-Pipa são raposas e aviões. Testes em `packages/shared/test/castelo.test.ts`.
