@@ -79,7 +79,10 @@ import {
   PHASE_TURN,
   ITEM_INVENCIVEL,
   POWER_MAX_LEVEL,
+  BRUSH_HEIGHT,
+  BRUSH_REACH,
   RULES,
+  ShotLaunches,
   TICK_DT,
   TILE,
   tubeRect,
@@ -212,6 +215,9 @@ export class OnlineScene extends Phaser.Scene {
   private acc = 0;
   /** Posição prevista no tick anterior de cada jogador a mais nesta tela (para suavizar entre ticks). */
   private readonly guestPrev = new WeakMap<OnlineSession, { x: number; y: number }>();
+  private readonly guestHeld = new WeakMap<OnlineSession, boolean>();
+  /** Põe na ponta do pincel as gotas de quem joga nesta tela. */
+  private launches = new ShotLaunches();
   private prevX = 0;
   private prevY = 0;
   private prevButtons = 0;
@@ -345,6 +351,7 @@ export class OnlineScene extends Phaser.Scene {
     this.lastFrame = performance.now();
     this.shotAt = [];
     this.shotBig = [];
+    this.launches = new ShotLaunches();
     this.holdStart = -1;
     this.kickedHold = false;
     this.chargeFull = [];
@@ -505,12 +512,24 @@ export class OnlineScene extends Phaser.Scene {
       const prev = this.guestPrev.get(own) ?? st;
       return { ...r, x: prev.x + (st.x - prev.x) * alpha, y: prev.y + (st.y - prev.y) * alpha, facing: st.facing, vx: st.vx, vy: st.vy, onGround: st.onGround };
     });
-    const drops = session.dropViews(now);
     const enemies = session.enemyViews(now);
     const me = session.me;
     const local = session.local;
     const localX = this.prevX + (local.x - this.prevX) * alpha;
     const localY = this.prevY + (local.y - this.prevY) * alpha;
+    // As gotas de quem joga nesta tela saem do pincel de onde o boneco está agora, e não de onde ele atirou.
+    const w = session.params.playerWidth * TILE;
+    const h = session.params.playerHeight * TILE;
+    const shooters = new Map([[session.slot, { x: localX, y: localY, w, h }]]);
+    for (const r of remotes) if (here.has(r.id)) shooters.set(r.slot, { x: r.x, y: r.y, w, h });
+    if (released) this.launches.fire(session.slot, now, local.facing, { x: localX, y: localY, w, h });
+    guests.forEach((guest, i) => {
+      const held = (guestButtons[i]! & BTN_ATTACK) !== 0;
+      const body = shooters.get(guest.session.slot);
+      if (body && !held && this.guestHeld.get(guest.session)) this.launches.fire(guest.session.slot, now, guest.session.local.facing, body);
+      this.guestHeld.set(guest.session, held);
+    });
+    const drops = this.launches.place(session.dropViews(now), now, shooters, (x, y) => cellAt(session.arena, Math.floor(x / TILE), Math.floor(y / TILE)) === SOLID);
     if (me?.down) this.holdStart = -1;
     const localCharge = this.holdStart >= 0 ? (now - this.holdStart) / 1000 : 0;
     const localLook: PlayerLook | null = me
@@ -525,9 +544,9 @@ export class OnlineScene extends Phaser.Scene {
       this.shotAt[session.slot] = now;
       const big = charged && (!inkGauge || localLook.ink >= RULES.chargeInk);
       this.shotBig[session.slot] = big;
-      if (big) this.chargedSplash(session.slot, localX, localY, localLook.facing);
+      if (big) this.chargedSplash(session.slot, localX, localY, localLook.facing, local.vx, local.vy);
       else {
-        this.shotSplash(session.slot, localX, localY, localLook.facing);
+        this.shotSplash(session.slot, localX, localY, localLook.facing, local.vx, local.vy);
         // Sem tinta no difícil o tiro não sai: no lugar do jato, a caneta seca.
         som.play(!inkGauge || localLook.ink >= 1 ? 'tiro' : 'tinta-vazia', { x: localX, slot: session.slot });
       }
@@ -773,19 +792,21 @@ export class OnlineScene extends Phaser.Scene {
   }
 
   /** Esguicho de tinta saindo da mão de quem atirou. */
-  private shotSplash(slot: number, x: number, y: number, facing: number): void {
+  private shotSplash(slot: number, x: number, y: number, facing: number, vx: number, vy: number): void {
     const params = this.ctx.session()?.params;
     if (!params) return;
     const w = params.playerWidth * TILE;
     const h = params.playerHeight * TILE;
     // A ponta do pincel-varinha, com o braço esticado à frente (`TIRO` em movimento.ts).
-    const hx = x + w / 2 + facing * w * 1.1;
-    const hy = y + h * 0.48;
+    const hx = x + w / 2 + facing * w * BRUSH_REACH;
+    const hy = y + h * BRUSH_HEIGHT;
     // A tinta sai como mágica: faíscas amarelas e brancas na ponta, um respingo azul e um pouco da cor de quem atirou.
-    this.fx.sparkle(hx, hy, MAGIC_GOLD, 6, 7);
-    this.fx.sparkle(hx, hy, 0xffffff, 3, 5);
-    this.fx.droplets(hx, hy, 0x2f6fd6, 4, 120, facing > 0 ? -0.2 : Math.PI + 0.2, 0.9, true);
-    this.fx.droplets(hx, hy, PLAYER_COLORS[slot] ?? INK, 2, 80, facing > 0 ? 0 : Math.PI, 0.8, true);
+    this.fx.moving(vx, vy, () => {
+      this.fx.sparkle(hx, hy, MAGIC_GOLD, 6, 7);
+      this.fx.sparkle(hx, hy, 0xffffff, 3, 5);
+      this.fx.droplets(hx, hy, 0x2f6fd6, 4, 120, facing > 0 ? -0.2 : Math.PI + 0.2, 0.9, true);
+      this.fx.droplets(hx, hy, PLAYER_COLORS[slot] ?? INK, 2, 80, facing > 0 ? 0 : Math.PI, 0.8, true);
+    });
   }
 
   /**
@@ -823,23 +844,25 @@ export class OnlineScene extends Phaser.Scene {
   }
 
   /** O disparo da tinta concentrada: estouro dourado na ponta do pincel, respingo grosso e um tranco. */
-  private chargedSplash(slot: number, x: number, y: number, facing: number): void {
+  private chargedSplash(slot: number, x: number, y: number, facing: number, vx: number, vy: number): void {
     const params = this.ctx.session()?.params;
     if (!params) return;
     const w = params.playerWidth * TILE;
     const h = params.playerHeight * TILE;
-    const hx = x + w / 2 + facing * w * 1.15;
-    const hy = y + h * 0.48;
-    this.fx.sparkle(hx, hy, MAGIC_GOLD, 14, 14);
-    this.fx.sparkle(hx, hy, 0xffffff, 6, 9);
-    this.fx.droplets(hx, hy, 0x2f6fd6, 10, 170, facing > 0 ? 0 : Math.PI, 0.9, true);
-    this.fx.streaks(hx, hy, facing, 6);
+    const hx = x + w / 2 + facing * w * BRUSH_REACH;
+    const hy = y + h * BRUSH_HEIGHT;
+    this.fx.moving(vx, vy, () => {
+      this.fx.sparkle(hx, hy, MAGIC_GOLD, 14, 14);
+      this.fx.sparkle(hx, hy, 0xffffff, 6, 9);
+      this.fx.droplets(hx, hy, 0x2f6fd6, 10, 170, facing > 0 ? 0 : Math.PI, 0.9, true);
+      this.fx.streaks(hx, hy, facing, 6);
+    });
     this.fx.shake(140, 0.005);
     som.play('tiro-carregado', { x: hx, slot });
   }
 
   /** Gota nova junto de um jogador remoto: ele acabou de atirar. */
-  private noteShots(remotes: Array<{ slot: number; x: number; y: number; facing: number; down: boolean }>, drops: Array<{ id: string; slot: number; x: number; y: number; big?: boolean }>, now: number): void {
+  private noteShots(remotes: Array<{ slot: number; x: number; y: number; facing: number; vx: number; vy: number; down: boolean }>, drops: Array<{ id: string; slot: number; x: number; y: number; big?: boolean }>, now: number): void {
     for (const d of drops) {
       const r = remotes.find((p) => p.slot === d.slot);
       if (!r || this.shotSeen.has(d.id) || Math.abs(d.x - r.x) >= TILE * 1.3 || Math.abs(d.y - r.y) >= TILE * 1.3) continue;
@@ -848,10 +871,10 @@ export class OnlineScene extends Phaser.Scene {
       if (d.big && !r.down) {
         // Tinta concentrada de outro jogador.
         this.shotBig[d.slot] = true;
-        this.chargedSplash(r.slot, r.x, r.y, r.facing);
+        this.chargedSplash(r.slot, r.x, r.y, r.facing, r.vx, r.vy);
       } else if (!d.big && now - (this.shotAt[d.slot] ?? -Infinity) > SHOT_POSE_MS && !r.down) {
         this.shotBig[d.slot] = false;
-        this.shotSplash(r.slot, r.x, r.y, r.facing);
+        this.shotSplash(r.slot, r.x, r.y, r.facing, r.vx, r.vy);
         som.play('tiro', { x: r.x, slot: r.slot });
       }
       this.shotAt[d.slot] = now;
