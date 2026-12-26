@@ -48,7 +48,7 @@ import {
   type Arena,
   type WarnTimes,
 } from '@riscote/shared';
-import { runPose, type Pose } from './art/riscote';
+import { Movimento, type Quadro } from './movimento';
 import { som } from './audio/som';
 import { grampoKey, tracaKey } from './art/textures';
 import { INK_BLUE, INK } from './draw';
@@ -56,11 +56,6 @@ import type { Effects } from './fx';
 
 // Animação só do cliente: escolhe quadros e compressão a partir do movimento já simulado.
 // Nada aqui muda posição, caixa de colisão ou regra; tudo é derivado do que chega da simulação.
-
-/** Passada da corrida: avança um quadro a cada tantos pixels percorridos. */
-const STRIDE = 10;
-/** Deslocamento maior que isto num quadro é renascimento ou teletransporte, não passo. */
-const JUMP_CUT = 40;
 
 export interface Motion {
   x: number;
@@ -70,205 +65,65 @@ export interface Motion {
   onGround: boolean;
 }
 
-export interface Frame {
-  pose: Pose;
-  sx: number;
-  sy: number;
-}
-
 /** O que o boneco acabou de fazer (instantes de `performance.now`) e para onde olha. */
 export interface Acts {
   shotAt: number;
+  /** O último tiro foi o carregado. */
+  shotBig: boolean;
   kickAt: number;
+  /** Carga do tiro, de 0 a 1. */
+  charge: number;
   /** Comemora até este instante (item pego, arena limpa). */
   cheerUntil: number;
   facing: number;
 }
 
-interface RiscoteState {
-  x: number;
-  dist: number;
-  ground: boolean;
-  down: boolean;
-  fallVy: number;
-  landAt: number;
-  landPower: number;
-  jumpAt: number;
-  nextBlink: number;
-  blinkEnd: number;
-  blinks: number;
-  facing: number;
-  turnAt: number;
-  /** Último instante correndo rápido no chão, para reconhecer a freada. */
-  fastAt: number;
-  skidAt: number;
-  /** Comemoração própria (voltou do resgate). */
-  cheerUntil: number;
-  /** Desde quando está parado à toa (para a espera). */
-  stillSince: number;
-}
-
 const ease = (t: number) => (t >= 1 ? 0 : (1 - t) * (1 - t));
 
-/** Tempos das ações, em ms. */
-const KICK_WINDUP = 70;
-const KICK_END = 300;
-const SHOT_RECOIL = 110;
-const SHOT_END = 230;
-const LAND_POSE = 120;
-const SKID_POSE = 150;
-const TURN_SQUASH = 120;
-/** Parado à toa por mais que isto, o boneco começa a esperar (bater o pé, olhar para cima). */
-const IDLE_WAIT = 5000;
-
 /**
- * Quadro, compressão e esticamento de cada riscote; dispara poeira, respingos e o chacoalhar.
- * Desde 2026-11-04 (pedido do usuário: o boneco estava robótico e o chute na bola não tinha animação):
- * carga e chute, coice do tiro, topo do pulo, queda se debatendo, pouso agachado, freada, virada,
- * comemoração e espera.
+ * Postura de cada riscote no quadro (movimento.ts) e o que ela levanta em volta: poeira, respingos,
+ * chacoalhar e sons.
  */
 export class RiscoteAnimator {
-  private states = new Map<number, RiscoteState>();
+  private movimentos = new Map<number, Movimento>();
 
   constructor(private readonly fx: Effects) {}
 
-  frame(slot: number, m: Motion, w: number, h: number, down: boolean, acts: Acts, color: number, now: number): Frame {
-    let s = this.states.get(slot);
-    if (!s) {
-      s = {
-        x: m.x, dist: 0, ground: m.onGround, down, fallVy: 0, landAt: -Infinity, landPower: 0, jumpAt: -Infinity,
-        nextBlink: now + 1500 + slot * 400, blinkEnd: 0, blinks: slot, facing: acts.facing, turnAt: -Infinity,
-        fastAt: -Infinity, skidAt: -Infinity, cheerUntil: -Infinity, stillSince: now,
-      };
-      this.states.set(slot, s);
-    }
-    const step = Math.abs(m.x - s.x);
-    if (step < JUMP_CUT) s.dist += step;
-    s.x = m.x;
+  frame(slot: number, m: Motion, w: number, h: number, down: boolean, acts: Acts, color: number, now: number): Quadro {
+    let mov = this.movimentos.get(slot);
+    if (!mov) this.movimentos.set(slot, (mov = new Movimento(slot)));
+    const quadro = mov.passo({ now, x: m.x, vx: m.vx, vy: m.vy, onGround: m.onGround, down, ...acts });
     const feetX = m.x + w / 2;
     const feetY = m.y + h;
-
-    if (down && !s.down) {
-      this.fx.splat(feetX, feetY - 4, false, 1.4, INK);
-      this.fx.droplets(feetX, feetY - 8, color, 10, 160);
-      this.fx.shake(180, 0.004);
-      som.play('derrubado', { x: feetX, slot });
-    } else if (!down && s.down) {
-      this.fx.sparkle(feetX, m.y + h / 2, color, 10, 12);
-      som.play('resgate', { x: feetX, slot });
-      // De pé de novo: comemora um pouquinho.
-      s.cheerUntil = now + 650;
-    }
-    s.down = down;
-
-    const speed = Math.abs(m.vx);
-    if (!down) {
-      if (!m.onGround) s.fallVy = Math.max(s.fallVy, m.vy);
-      if (m.onGround && !s.ground) {
-        s.landAt = now;
-        s.landPower = Math.min(1, Math.max(0.35, s.fallVy / 450));
-        this.fx.dust(feetX, feetY, s.landPower);
-        som.play('pouso', { x: feetX, slot, volume: 0.4 + 0.6 * s.landPower });
-        s.fallVy = 0;
-      } else if (!m.onGround && s.ground && m.vy < 0) {
-        s.jumpAt = now;
-        this.fx.dust(feetX, feetY, 0.2);
-        som.play('pulo', { x: feetX, slot });
-      }
-      // Virada: o corpo achata um instante; correndo, levanta poeira.
-      if (acts.facing !== s.facing) {
-        s.turnAt = now;
-        if (m.onGround && speed > 40) this.fx.dust(feetX, feetY, 0.3);
-      }
-      // Freada: vinha rápido no chão e parou (ou virou) de repente. A desaceleração é forte (uns 5
-      // quadros até parar), então é um evento, e não a velocidade de cada quadro.
-      if (m.onGround) {
-        if (speed >= 120) s.fastAt = now;
-        else if (speed < 40 && now - s.fastAt < 160) {
-          s.skidAt = now;
-          s.fastAt = -Infinity;
+    for (const evento of mov.eventos) {
+      switch (evento) {
+        case 'derrubado':
+          this.fx.splat(feetX, feetY - 4, false, 1.4, INK);
+          this.fx.droplets(feetX, feetY - 8, color, 10, 160);
+          this.fx.shake(180, 0.004);
+          som.play('derrubado', { x: feetX, slot });
+          break;
+        case 'levantou':
+          this.fx.sparkle(feetX, m.y + h / 2, color, 10, 12);
+          som.play('resgate', { x: feetX, slot });
+          break;
+        case 'pouso':
+          this.fx.dust(feetX, feetY, mov.pousoForca);
+          som.play('pouso', { x: feetX, slot, volume: 0.4 + 0.6 * mov.pousoForca });
+          break;
+        case 'pulo':
+          this.fx.dust(feetX, feetY, 0.2);
+          som.play('pulo', { x: feetX, slot });
+          break;
+        case 'virada':
+          if (m.onGround && Math.abs(m.vx) > 40) this.fx.dust(feetX, feetY, 0.3);
+          break;
+        case 'freada':
           this.fx.dust(feetX + acts.facing * 5, feetY, 0.55);
-        }
-      } else s.fastAt = -Infinity;
-    }
-    s.facing = acts.facing;
-    s.ground = m.onGround;
-
-    let sx = 1;
-    let sy = 1;
-    const land = ease((now - s.landAt) / 170) * s.landPower;
-    const jump = ease((now - s.jumpAt) / 210);
-    const turn = ease((now - s.turnAt) / TURN_SQUASH);
-    if (down) {
-      sx = 1 + 0.04 * Math.sin(now / 160);
-    } else if (land > 0) {
-      sx = 1 + 0.3 * land;
-      sy = 1 - 0.26 * land;
-    } else if (jump > 0) {
-      sx = 1 - 0.16 * jump;
-      sy = 1 + 0.2 * jump;
-    } else if (!m.onGround) {
-      const k = Math.min(0.08, Math.abs(m.vy) / 4500);
-      sx = 1 - k * 0.6;
-      sy = 1 + k;
-    }
-    if (!down && turn > 0) {
-      sx *= 1 - 0.22 * turn;
-      sy *= 1 + 0.05 * turn;
-    }
-
-    const kickT = now - acts.kickAt;
-    const shotT = now - acts.shotAt;
-    let pose: Pose;
-    let idle = false;
-    if (down) pose = 'derrubado';
-    else if (kickT < KICK_WINDUP) {
-      pose = 'chute-carga';
-      sx *= 0.96;
-    } else if (kickT < KICK_END) {
-      pose = 'chute';
-      // Estica no golpe e volta.
-      const k = ease((kickT - KICK_WINDUP) / 140);
-      sx *= 1 + 0.08 * k;
-      sy *= 1 - 0.04 * k;
-    } else if (shotT < SHOT_RECOIL) {
-      // Coice do tiro: achata para trás e volta.
-      pose = 'atirando';
-      const k = ease(shotT / SHOT_RECOIL);
-      sx *= 1 - 0.08 * k;
-      sy *= 1 + 0.05 * k;
-    } else if (shotT < SHOT_END) pose = 'atirou';
-    else if (!m.onGround) {
-      if (m.vy < -90) pose = 'pulando';
-      else if (m.vy <= 90) pose = 'topo';
-      else pose = Math.floor(now / 110) % 2 === 0 ? 'caindo' : 'caindo1';
-    } else if (now - s.landAt < LAND_POSE && s.landPower > 0.45) pose = 'pouso';
-    else if (now - s.skidAt < SKID_POSE) pose = 'freando';
-    else if (speed > 20) pose = runPose(Math.floor(s.dist / STRIDE));
-    else if (now < Math.max(acts.cheerUntil, s.cheerUntil)) {
-      // Comemora: alterna os dois quadros com pulinhos.
-      const beat = Math.floor(now / 170) % 2;
-      pose = beat === 0 ? 'comemora0' : 'comemora1';
-      const hop = Math.abs(Math.sin(now / 108));
-      sy *= 1 + 0.07 * hop;
-      sx *= 1 - 0.04 * hop;
-    } else {
-      idle = true;
-      // Parado: respira e pisca de vez em quando; depois de um tempo à toa, bate o pé e olha para cima.
-      const breath = Math.sin(now / 520 + slot * 1.7);
-      sy *= 1 + 0.022 * breath;
-      sx *= 1 - 0.01 * breath;
-      if (now >= s.nextBlink) {
-        s.blinks++;
-        s.blinkEnd = now + 130;
-        s.nextBlink = now + 2200 + ((s.blinks * 977) % 2600);
+          break;
       }
-      const waiting = now - s.stillSince - IDLE_WAIT;
-      const tap = waiting > 0 && waiting % 6000 < 1500 && Math.floor(waiting / 230) % 2 === 0;
-      pose = now < s.blinkEnd ? 'piscando' : tap ? 'espera' : 'parado';
     }
-    if (!idle) s.stillSince = now;
-    return { pose, sx, sy };
+    return quadro;
   }
 }
 
@@ -315,6 +170,11 @@ interface EnemyState {
   lastTrail: number;
   skill: number;
   skillAt: number;
+  /** Última vez que uma gota pegou nele e o lado de onde veio o tranco. */
+  hitAt: number;
+  facing: number;
+  turnAt: number;
+  bornAt: number;
 }
 
 /**
@@ -596,7 +456,7 @@ export class EnemyAnimator {
       const cx = e.x + (e.kind === ENEMY_BORRAO ? this.borraoSize : this.size) / 2;
       const cy = e.y + (e.kind === ENEMY_BORRAO ? this.borraoSize : this.size) / 2;
       if (!s) {
-        s = { x: e.x, y: e.y, vx: 0, vy: 0, dist: 0, mode: e.mode, soak: e.soak, air: false, landAt: -Infinity, seen: now, lastTrail: 0, skill: e.skill, skillAt: now };
+        s = { x: e.x, y: e.y, vx: 0, vy: 0, dist: 0, mode: e.mode, soak: e.soak, air: false, landAt: -Infinity, seen: now, lastTrail: 0, skill: e.skill, skillAt: now, hitAt: -Infinity, facing: e.facing, turnAt: -Infinity, bornAt: this.primed ? now : -Infinity };
         this.states.set(e.id, s);
         if (this.primed && live) {
           // Chegou um inimigo novo: cai na página com um respingo.
@@ -631,11 +491,16 @@ export class EnemyAnimator {
           som.play('escapou', { x: cx });
         }
       } else if (e.mode === MODE_WALK && e.soak > s.soak) {
+        s.hitAt = now;
         this.fx.splat(cx, cy, true, 0.55, INK_BLUE);
         som.play('encharcar', { x: cx });
       }
       s.mode = e.mode;
       s.soak = e.soak;
+      if (e.facing !== s.facing) {
+        s.facing = e.facing;
+        s.turnAt = now;
+      }
       if (e.skill !== s.skill) {
         if (live && e.mode === MODE_WALK) this.skillChanged(e, s.skill, cx);
         s.skill = e.skill;
@@ -906,6 +771,28 @@ export class EnemyAnimator {
         sx = 1 + 0.03 * (0.5 + 0.5 * Math.sin(now / 70));
       } else {
         key = tracaKey(Math.floor(s.dist / 5));
+      }
+      if (e.kind !== ENEMY_BORRAO) {
+        // Peso comum a todos, por cima do quadro de cada um: chega esticado e assenta, e leva um tranco
+        // quando a gota pega. Os avisos e golpes continuam com o desenho e o tempo deles.
+        const born = ease((now - s.bornAt) / 260);
+        sx *= 1 - 0.35 * born;
+        sy *= 1 + 0.3 * born;
+        if (e.mode === MODE_WALK) {
+          const hit = (now - s.hitAt) / 260;
+          if (hit < 1) {
+            const k = (1 - hit) * Math.cos(hit * 9);
+            sx *= 1 + 0.2 * k;
+            sy *= 1 - 0.18 * k;
+          }
+          if (e.skill === SKILL_NONE && e.anchorY < 0 && !center) {
+            // Andando: ginga de um lado para o outro a cada passo; na virada, afina um instante.
+            const moving = Math.min(1, Math.abs(s.vx) / 40);
+            angle += 3.5 * moving * Math.sin(s.dist / 5);
+            sy *= 1 + 0.035 * moving * Math.sin((s.dist / 5) * 2);
+            if (role !== ENEMY_BORRACHA) sx *= 1 - 0.45 * ease((now - s.turnAt) / 140);
+          }
+        }
       }
       out.set(e.id, { key, sx, sy, angle, ...(flip === undefined ? {} : { flip }), ...(center ? { center } : {}), ...(alpha < 1 ? { alpha } : {}) });
     }

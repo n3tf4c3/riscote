@@ -1,9 +1,14 @@
 import { INK, PALETTE, WHITE, blush, capsule, eye, line, openMouth, outlined, oval, shade, shine, svgDoc } from './svg';
 
-// Riscotes em cartum (direção de 2026-10-31): crianças de cabeção, traço marinho grosso e cor chapada,
-// moletom na cor do jogador, calça cinza, tênis branco e crachá no peito. Cada vaga tem tom de pele,
+// Riscotes em cartum: crianças de cabeção, traço marinho grosso e cor chapada com uma sombra de segundo
+// tom, moletom na cor do jogador, calça cinza, tênis branco e crachá no peito. Cada vaga tem tom de pele,
 // cabelo e acessório próprios (silhuetas diferentes: chapéu de festa, cachecol, antena, capuz de gato,
-// boina), e cada pose tem uma expressão. Gente, e não bicho: nunca se confunde com um monstro.
+// boina). Gente, e não bicho: nunca se confunde com um monstro.
+//
+// Desde 2026-12-25 o boneco é articulado: em vez de uma figura pronta por pose, aqui ficam as peças
+// (cabeça, rosto, tronco, tênis, pincel...) e `desenharRiscote`, que as monta numa `Postura` qualquer.
+// Quem decide a postura de cada instante é `movimento.ts`; `boneco.ts` desenha no canvas do jogo e
+// `riscoteSvg` monta o mesmo desenho em SVG (escolha de personagem e cartões do design-sync).
 
 /** Tom claro da cor de cada jogador (brilho do acessório e da faixa da proteção). */
 export const PLAYER_GLOWS = ['#ffb08f', '#a6e6fa', '#ffe08a', '#7fdccb', '#cdb0f5'] as const;
@@ -11,480 +16,487 @@ export const PLAYER_GLOWS = ['#ffb08f', '#a6e6fa', '#ffe08a', '#7fdccb', '#cdb0f
 /** Nome de cada personagem (um por vaga), pelo acessório: aparece na escolha da capa. */
 export const CHARACTER_NAMES = ['Chapéu de festa', 'Cachecol', 'Antena', 'Capuz de gato', 'Boina'] as const;
 
-export const RUN_FRAMES = 6;
-const RUN = Array.from({ length: RUN_FRAMES }, (_, i) => `corre${i}` as const);
-/**
- * Poses do boneco. Desde 2026-11-04 (pedido do usuário: "muito robótico"), além das de sempre: carga e
- * chute da bola, o tiro com o braço voltando, freada, pouso agachado, topo do pulo, um segundo quadro da
- * queda, comemoração e a espera (parado há muito tempo).
- */
-export const POSES = [
-  'parado', 'piscando', ...RUN, 'pulando', 'caindo', 'atirando', 'derrubado',
-  'chute-carga', 'chute', 'atirou', 'freando', 'pouso', 'topo', 'caindo1', 'comemora0', 'comemora1', 'espera',
-] as const;
-export type Pose = (typeof POSES)[number];
+export const ROSTOS = ['feliz', 'piscando', 'garra', 'uau', 'susto', 'grito', 'tonto', 'esforco', 'bocejo'] as const;
+export type Rosto = (typeof ROSTOS)[number];
 
-export function runPose(frame: number): Pose {
-  return RUN[((frame % RUN_FRAMES) + RUN_FRAMES) % RUN_FRAMES] ?? 'corre0';
+/**
+ * Onde está cada junta, em unidades do desenho (pés em y = 290, centro em x = 100, olhando para a direita).
+ * Os pés são posições, e os joelhos saem delas (`joelho`): o quadril desce e a perna dobra, com o pé no chão.
+ * Braços em graus a partir da vertical para baixo; positivo gira para a frente. Só números, para que
+ * duas posturas se misturem campo a campo.
+ */
+export interface Postura {
+  /** Quadril: deslocamento do lugar de pé (y positivo desce). */
+  hx: number;
+  hy: number;
+  /** Inclinação do tronco e a extra da cabeça (positivo = para a frente). */
+  lean: number;
+  tilt: number;
+  /** Quanto a cabeça desce em relação aos ombros. */
+  hd: number;
+  /** Pé de trás e da frente: x a partir do centro, altura do chão e giro (positivo = ponta para baixo). */
+  f0x: number;
+  f0y: number;
+  f0a: number;
+  f1x: number;
+  f1y: number;
+  f1a: number;
+  /** Braço de trás e da frente (o do pincel): braço e antebraço. */
+  a0u: number;
+  a0f: number;
+  a1u: number;
+  a1f: number;
+  /** Giro do pincel na mão. */
+  pulso: number;
 }
 
-/** Folga em cima para os acessórios que passam da cabeça e dos lados para o pincel esticado (centro em x = 100). */
-export const VIEWBOX = '-70 -40 340 340';
+/** O que não se mistura entre posturas: expressão, vento e magia. */
+export interface Detalhes {
+  rosto: Rosto;
+  /** Quanto o vento joga para trás cachecol, cabelo e antena (graus). */
+  vento: number;
+  /** O mesmo, atrasado: a ponta do cachecol. */
+  ventoPonta: number;
+  /** Faíscas na ponta do pincel (0 a 1) e brilho da carga (0 a 1). */
+  magia: number;
+  carga: number;
+  /** Arco do pincel cortando o ar, de um ângulo a outro (graus), e a força dele. */
+  arco: { de: number; ate: number; forca: number } | null;
+  /** Estrelas de tontura: volta (radianos) e opacidade. */
+  estrelas: { volta: number; alfa: number } | null;
+}
 
-const LW = 6.5;
+export const DE_PE: Postura = {
+  hx: 0, hy: 0, lean: 0, tilt: 0, hd: 0,
+  f0x: -14, f0y: 0, f0a: 0, f1x: 14, f1y: 0, f1a: 0,
+  a0u: -16, a0f: 2, a1u: 18, a1f: 48, pulso: 0,
+};
+
+export const SEM_DETALHES: Detalhes = { rosto: 'feliz', vento: 0, ventoPonta: 0, magia: 0, carga: 0, arco: null, estrelas: null };
+
+/** Quadro do boneco, com folga para o pincel esticado, o chapéu e o pulo da comemoração. */
+export const QUADRO = { x: -80, y: -50, w: 360, h: 360 } as const;
+/** Pixels do mundo por unidade do desenho: do chão ao alto da cabeça dá a altura da caixa (26 px). */
+export const RISCOTE_K = 0.12;
+
+const LW = 6;
 const PANTS = '#7e8597';
-const SHOE = WHITE;
-const THIGH = 38;
-const SHIN = 37;
-const UPPER = 30;
-const FORE = 27;
+const THIGH = 28;
+const SHIN = 27;
+const UPPER = 27;
+const FORE = 25;
+const HIP_Y = 229;
+const ANKLE_Y = 280;
+const HEAD_SCALE = 1.36;
 
 interface Look {
   skin: string;
   hair: string;
 }
 const LOOKS: readonly Look[] = [
-  { skin: '#f6cfa8', hair: '#2b2230' },
-  { skin: '#8a5a3c', hair: '#1f1a22' },
-  { skin: '#e9b48a', hair: '#5a3a28' },
-  { skin: '#c88b5e', hair: '#2b2230' },
-  { skin: '#f8dcc6', hair: '#c45a2a' },
+  { skin: '#f6cfa8', hair: '#3a2c42' },
+  { skin: '#8a5a3c', hair: '#33283a' },
+  { skin: '#e9b48a', hair: '#6b4430' },
+  { skin: '#c88b5e', hair: '#3a2c42' },
+  { skin: '#f8dcc6', hair: '#d2622c' },
 ];
-
-type Face = 'feliz' | 'piscando' | 'garra' | 'uau' | 'susto' | 'grito' | 'tonto';
-
-/**
- * Ângulos em graus a partir da vertical para baixo; positivo gira para a frente (+x).
- * Perna: [coxa, canela]; braço: [braço, antebraço].
- */
-interface Skeleton {
-  hip: [number, number];
-  /** Inclinação do tronco (positivo = para a frente). */
-  lean: number;
-  legs: [[number, number], [number, number]];
-  arms: [[number, number], [number, number]];
-  /** Inclinação extra da cabeça. */
-  tilt: number;
-  face: Face;
-  /** Quanto o vento ergue cachecol e antena (graus; negativo derruba). */
-  flow: number;
-  /** Faíscas na ponta do pincel: 2 no tiro, 1 logo depois. */
-  magic?: 1 | 2;
-}
-
-const STILL: Skeleton = {
-  hip: [100, 210],
-  lean: 0,
-  legs: [[-5, -3], [6, 4]],
-  arms: [[-10, -4], [14, 30]],
-  tilt: 0,
-  face: 'feliz',
-  flow: 0,
-};
-
-const SKELETONS: Record<Exclude<Pose, 'derrubado' | `corre${number}`>, Skeleton> = {
-  parado: STILL,
-  piscando: { ...STILL, face: 'piscando' },
-  pulando: {
-    hip: [100, 196],
-    lean: 4,
-    legs: [[-30, 20], [62, -18]],
-    arms: [[208, 196], [152, 162]],
-    tilt: -6,
-    face: 'uau',
-    flow: -25,
-  },
-  caindo: {
-    hip: [100, 206],
-    lean: -4,
-    legs: [[-14, 2], [18, -6]],
-    arms: [[235, 200], [125, 165]],
-    tilt: 4,
-    face: 'susto',
-    flow: 35,
-  },
-  atirando: {
-    hip: [98, 210],
-    lean: 6,
-    legs: [[-16, -8], [18, 10]],
-    arms: [[-28, 20], [88, 92]],
-    tilt: 2,
-    face: 'grito',
-    flow: 0,
-    magic: 2,
-  },
-  // Depois do tiro: o braço ainda à frente, descendo, e o corpo voltando do coice.
-  atirou: {
-    hip: [99, 210],
-    lean: 2,
-    legs: [[-12, -6], [14, 8]],
-    arms: [[-18, 4], [66, 54]],
-    tilt: 0,
-    face: 'garra',
-    flow: 0,
-    magic: 1,
-  },
-  // Chute: a perna da frente recua dobrada, o corpo vai para trás e os braços se abrem para o equilíbrio.
-  'chute-carga': {
-    hip: [96, 210],
-    lean: -10,
-    legs: [[4, 2], [-40, -92]],
-    arms: [[42, 74], [-46, -20]],
-    tilt: -6,
-    face: 'garra',
-    flow: 12,
-  },
-  // ... e varre para a frente, alta, com o braço da frente indo para trás.
-  chute: {
-    hip: [92, 210],
-    lean: -14,
-    legs: [[-4, -2], [58, 72]],
-    arms: [[-34, 10], [-72, -50]],
-    tilt: -4,
-    face: 'grito',
-    flow: 28,
-  },
-  // Freada: a perna da frente fincada à frente, o corpo jogado para trás, os braços para trás.
-  freando: {
-    hip: [96, 218],
-    lean: -16,
-    legs: [[-22, -44], [34, 22]],
-    arms: [[-62, -34], [-36, 8]],
-    tilt: -6,
-    face: 'susto',
-    flow: 30,
-  },
-  // Pouso: agachado, joelhos dobrados e mãos à frente.
-  pouso: {
-    hip: [100, 226],
-    lean: 10,
-    legs: [[-34, 20], [38, -16]],
-    arms: [[22, 46], [36, 64]],
-    tilt: 4,
-    face: 'feliz',
-    flow: 8,
-  },
-  // Topo do pulo: pernas encolhidas e braços abertos.
-  topo: {
-    hip: [100, 198],
-    lean: 2,
-    legs: [[-22, 34], [46, -12]],
-    arms: [[-118, -142], [116, 138]],
-    tilt: -4,
-    face: 'uau',
-    flow: -8,
-  },
-  // Segundo quadro da queda: os braços trocam, como quem se debate.
-  caindo1: {
-    hip: [100, 206],
-    lean: -2,
-    legs: [[12, -4], [-10, 6]],
-    arms: [[205, 232], [150, 128]],
-    tilt: -3,
-    face: 'susto',
-    flow: 40,
-  },
-  // Comemoração: braços abertos em V, para fora da cabeça (curtos, não passam dela por cima), um
-  // pulinho e os olhos fechados de alegria; depois o "uau".
-  comemora0: {
-    hip: [100, 208],
-    lean: 0,
-    legs: [[-6, -3], [7, 4]],
-    arms: [[-112, -148], [112, 148]],
-    tilt: -5,
-    face: 'piscando',
-    flow: 0,
-  },
-  comemora1: {
-    hip: [100, 202],
-    lean: 2,
-    legs: [[-14, 6], [16, -4]],
-    arms: [[-96, -126], [96, 126]],
-    tilt: 5,
-    face: 'uau',
-    flow: -10,
-  },
-  // Espera: parado há muito tempo, bate o pé e olha para cima.
-  espera: {
-    hip: [100, 210],
-    lean: -2,
-    legs: [[-5, -3], [14, -18]],
-    arms: [[-16, 30], [10, 40]],
-    tilt: -10,
-    face: 'feliz',
-    flow: 0,
-  },
-};
+const lookOf = (slot: number): Look => LOOKS[slot] ?? LOOKS[0]!;
+const glowOf = (slot: number, color: string): string => PLAYER_GLOWS[slot] ?? color;
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
-const along = ([x, y]: readonly [number, number], deg: number, len: number): [number, number] => [x + len * Math.sin(rad(deg)), y + len * Math.cos(rad(deg))];
+type Ponto = readonly [number, number];
+const along = ([x, y]: Ponto, deg: number, len: number): [number, number] => [x + len * Math.sin(rad(deg)), y + len * Math.cos(rad(deg))];
 /** Gira um deslocamento (dx, dy) em `deg` graus no sentido horário da tela e soma a (x, y). */
-const offset = ([x, y]: readonly [number, number], deg: number, dx: number, dy: number): [number, number] => {
+const offset = ([x, y]: Ponto, deg: number, dx: number, dy: number): [number, number] => {
   const a = rad(deg);
   return [x + dx * Math.cos(a) - dy * Math.sin(a), y + dx * Math.sin(a) + dy * Math.cos(a)];
 };
 
-/** Quadro `i` da corrida: coxas e braços em oposição; o quadril desce no apoio. */
-function runSkeleton(i: number): Skeleton {
-  const phi = (i / RUN_FRAMES) * Math.PI * 2 + Math.PI / 6;
-  const leg = (p: number): [number, number] => {
-    const thigh = 36 * Math.sin(p);
-    return [thigh, thigh - (8 + 70 * Math.max(0, -Math.cos(p)))];
-  };
-  const legs: [[number, number], [number, number]] = [leg(phi + Math.PI), leg(phi)];
-  const footY = ([a, b]: [number, number]) => THIGH * Math.cos(rad(a)) + SHIN * Math.cos(rad(b));
-  const hy = 284 - Math.max(footY(legs[0]), footY(legs[1]));
-  const arm = (p: number): [number, number] => {
-    const upper = -42 * Math.sin(p);
-    return [upper, upper + 80];
-  };
-  return {
-    hip: [102, hy],
-    lean: 10,
-    legs,
-    arms: [arm(phi + Math.PI), arm(phi)],
-    tilt: 2,
-    face: 'garra',
-    flow: 22 + 6 * Math.sin(phi * 2),
-  };
-}
+// ---------------------------------------------------------------- peças
+
+/** Sombra de segundo tom, sem contorno. */
+const tom = (d: string, fill: string, opacity = 1): string => `<path d="${d}" fill="${fill}"${opacity < 1 ? ` opacity="${opacity}"` : ''}/>`;
 
 /** Olhos, sobrancelhas, boca e bochechas, em coordenadas da cabeça (olhando para a direita). */
-function faceArt(face: Face, small = false): string {
-  const [ex1, ex2, ey] = [6, 27, 0];
-  let eyes: string;
-  let brows: string;
-  let mouth: string;
+function rostoArt(face: Rosto): string {
+  const [x1, x2] = [3, 27];
+  const olhos = (rx: number, ry: number, look: Ponto, pupil = 0.66, y = 1) => eye(x1, y, rx, ry, look, pupil, 3.6) + eye(x2, y - 1, rx * 0.88, ry * 0.96, look, pupil, 3.6);
+  const fechados = (dy: number) => line(`M${x1 - 9} ${3 - dy * 0.3} Q${x1} ${3 - dy} ${x1 + 9} ${3 - dy * 0.3} M${x2 - 8} ${2 - dy * 0.3} Q${x2} ${2 - dy} ${x2 + 8} ${2 - dy * 0.3}`, 4.8);
+  const calmas = line(`M${x1 - 7} -19 Q${x1} -23 ${x1 + 7} -20 M${x2 - 6} -20 Q${x2} -23 ${x2 + 6} -20`, 4);
+  const bravas = line(`M${x1 - 10} -18 L${x1 + 8} -12 M${x2 - 6} -13 L${x2 + 9} -19`, 5.2);
+  const altas = line(`M${x1 - 8} -23 Q${x1} -28 ${x1 + 8} -24 M${x2 - 6} -24 Q${x2} -29 ${x2 + 7} -25`, 4.4);
+  let art: string;
   switch (face) {
     case 'piscando':
-      eyes = line(`M${ex1 - 8} ${ey + 2} Q${ex1} ${ey - 7} ${ex1 + 8} ${ey + 2} M${ex2 - 7} ${ey + 1} Q${ex2} ${ey - 7} ${ex2 + 7} ${ey + 1}`, 4.5);
-      brows = line(`M${ex1 - 7} -17 Q${ex1} -21 ${ex1 + 7} -18 M${ex2 - 6} -18 Q${ex2} -21 ${ex2 + 6} -18`, 4);
-      mouth = line('M12 18 Q22 27 33 17', 4.5);
+      art = fechados(11) + calmas + line('M9 19 Q19 28 30 18', 4.5);
       break;
     case 'garra':
-      eyes = eye(ex1, ey, 8.5, 10, [0.6, 0.1]) + eye(ex2, ey - 1, 7.5, 9.5, [0.6, 0.1]);
-      brows = line(`M${ex1 - 9} -16 L${ex1 + 7} -11 M${ex2 - 6} -12 L${ex2 + 8} -17`, 5);
-      mouth = outlined('M11 16 Q23 15 35 13 Q33 27 22 27 Q13 26 11 16 Z', WHITE, 3.5) + line('M12 20 Q23 19 34 17', 2);
+      art = olhos(9.5, 11, [0.6, 0.1]) + bravas + outlined('M8 18 Q20 17 33 15 Q31 29 19 29 Q10 28 8 18 Z', WHITE, 3.6) + line('M9 22.5 Q20 21.5 32 20', 2);
       break;
     case 'uau':
-      eyes = eye(ex1, ey - 1, 9.5, 12, [0.4, -0.4]) + eye(ex2, ey - 2, 8.5, 11.5, [0.4, -0.4]);
-      brows = line(`M${ex1 - 8} -22 Q${ex1} -27 ${ex1 + 8} -23 M${ex2 - 6} -23 Q${ex2} -28 ${ex2 + 7} -24`, 4.5);
-      mouth = openMouth('M12 15 Q24 13 35 14 Q33 32 23 32 Q13 31 12 15 Z', [24, 30, 8]);
+      art = olhos(10.5, 13.5, [0.4, -0.5]) + altas + openMouth('M9 18 Q21 16 33 17 Q31 34 20 34 Q10 33 9 18 Z', [21, 33, 8]);
       break;
     case 'susto':
-      eyes = eye(ex1, ey - 1, 9.5, 12, [0.1, 0], 0.36) + eye(ex2, ey - 2, 8.5, 11.5, [0.1, 0], 0.36);
-      brows = line(`M${ex1 - 8} -21 Q${ex1 + 2} -26 ${ex1 + 8} -20 M${ex2 - 6} -20 Q${ex2 - 1} -27 ${ex2 + 7} -22`, 4.5);
-      mouth = openMouth('M18 18 Q24 13 30 18 Q31 28 24 29 Q17 28 18 18 Z', [24, 29, 5]);
+      art = olhos(11, 14, [0.1, 0], 0.4) + line(`M${x1 - 9} -22 Q${x1 + 2} -29 ${x1 + 8} -23 M${x2 - 6} -23 Q${x2 - 1} -30 ${x2 + 7} -24`, 4.4) + openMouth('M14 21 Q20 16 26 21 Q27 31 20 32 Q13 31 14 21 Z', [20, 32, 5]);
       break;
     case 'grito':
-      eyes = eye(ex1, ey + 1, 8.5, 8, [0.7, 0.2]) + eye(ex2, ey, 7.5, 7.5, [0.7, 0.2]);
-      brows = line(`M${ex1 - 9} -14 L${ex1 + 8} -8 M${ex2 - 6} -9 L${ex2 + 9} -14`, 5.5);
-      mouth = openMouth('M12 14 Q26 10 38 13 Q36 31 24 30 Q14 28 12 14 Z', [26, 29, 8]);
+      art = olhos(9.5, 9.5, [0.7, 0.2]) + bravas + openMouth('M7 17 Q22 12 36 15 Q35 35 21 34 Q9 32 7 17 Z', [22, 33, 9]);
       break;
     case 'tonto':
-      eyes =
-        line(`M${ex1 - 7} -6 L${ex1 + 7} 6 M${ex1 + 7} -6 L${ex1 - 7} 6`, 4.5) +
-        line(`M${ex2 - 6} -6 L${ex2 + 6} 6 M${ex2 + 6} -6 L${ex2 - 6} 6`, 4.5);
-      brows = '';
-      mouth = line('M10 20 Q16 15 22 20 Q28 25 34 19', 4) + outlined('M24 22 Q25 32 30 31 Q34 29 31 21 Z', PALETTE.lingua, 3);
+      art =
+        line(`M${x1 - 7} -6 L${x1 + 7} 8 M${x1 + 7} -6 L${x1 - 7} 8 M${x2 - 6} -6 L${x2 + 6} 7 M${x2 + 6} -6 L${x2 - 6} 7`, 4.8) +
+        line('M7 22 Q13 17 19 22 Q25 27 31 21', 4.2) + outlined('M20 24 Q21 35 26 34 Q31 32 28 23 Z', PALETTE.lingua, 3);
+      break;
+    case 'esforco':
+      // Olhos apertados e dentes cerrados: concentrando a tinta.
+      art =
+        line(`M${x1 - 9} -4 L${x1 + 7} 2 L${x1 - 8} 7 M${x2 + 8} -5 L${x2 - 6} 1 L${x2 + 7} 6`, 4.8) + bravas +
+        outlined('M9 19 Q20 17 31 18 Q32 28 20 28 Q9 28 9 19 Z', WHITE, 3.6) + line('M9 23.5 L31 23 M16 19 L16 28 M24 18.5 L24 28', 2);
+      break;
+    case 'bocejo':
+      art = fechados(-7) + altas + openMouth('M12 20 Q20 12 28 20 Q31 35 20 36 Q9 35 12 20 Z', [20, 36, 7]);
       break;
     default:
-      eyes = eye(ex1, ey, 8.5, 10.5) + eye(ex2, ey - 1, 7.5, 10);
-      brows = line(`M${ex1 - 7} -17 Q${ex1} -21 ${ex1 + 7} -18 M${ex2 - 6} -18 Q${ex2} -21 ${ex2 + 6} -18`, 4);
-      mouth = line('M13 17 Q23 26 33 16', 4.5);
+      art = olhos(9.5, 12.5, [0.35, 0.05]) + calmas + line('M10 19 Q20 28 31 18', 4.5);
   }
-  const cheeks = blush(-6, 14, 7) + blush(38, 12, 5);
-  return small ? `<g transform="translate(6 2) scale(0.88)">${cheeks + eyes + brows + mouth}</g>` : cheeks + eyes + brows + mouth;
+  return blush(-9, 17, 7.5) + blush(37, 15, 5) + art + line('M34 8 Q38 10 35 12', 3, INK);
 }
 
-const HEAD_RX = 40;
-const HEAD_RY = 38;
-
-/** Cabeça, cabelo e acessório de cada vaga, em coordenadas da cabeça (centro em 0, 0). */
-function headArt(slot: number, color: string, glow: string, face: Face, flow: number): string {
-  const { skin, hair } = LOOKS[slot] ?? LOOKS[0]!;
-  const dark = shade(color, 0.75);
-  const ear = oval(-22, 6, 8, 10, skin, 5) + line('M-24 2 Q-20 6 -23 10', 3, shade(skin, 0.7));
-  const head = oval(0, 0, HEAD_RX, HEAD_RY, skin, LW);
-  const faceSvg = faceArt(face);
-  switch (slot) {
-    case 0: {
-      // Topete curto e chapéu de festa com listras e pompom.
-      const hairSvg = outlined('M-38 -6 Q-42 -36 -8 -40 Q22 -42 34 -22 Q18 -28 2 -22 Q-14 -24 -22 -10 Q-30 -12 -38 -6 Z', hair, 5);
-      const hat =
-        `<g transform="rotate(${12 - flow * 0.15} 0 -34)">` +
-        outlined('M-24 -30 L2 -98 L26 -30 Q1 -22 -24 -30 Z', color, LW) +
-        line('M-14 -56 L16 -50 M-6 -78 L10 -74', 5, glow) +
-        oval(2, -102, 10, 10, PALETTE.amarelo, 5) +
-        '</g>';
-      return head + ear + hairSvg + faceSvg + hat;
-    }
-    case 1: {
-      // Cabelo cacheado volumoso e cachecol que voa com o vento.
-      const curls = [[-30, -22, 15], [-12, -34, 16], [8, -36, 15], [26, -26, 13], [-38, -4, 12]] as const;
-      const hairSvg = curls.map(([x, y, r]) => oval(x, y, r, r, hair, 5)).join('');
-      const tail =
-        `<g transform="rotate(${-flow * 0.9} -20 40)">` +
-        outlined('M-18 36 Q-46 34 -78 48 L-74 58 Q-60 52 -50 54 L-70 72 Q-40 64 -16 48 Z', color, 5) +
-        line('M-40 44 L-44 58 M-56 48 L-60 60', 3, dark) +
-        '</g>';
-      const wrap = outlined('M-26 30 Q2 44 30 30 L32 42 Q2 58 -28 42 Z', color, 5) + line('M-22 38 Q2 48 26 38', 3, glow);
-      return tail + head + hairSvg + ear + faceSvg + wrap;
-    }
-    case 2: {
-      // Rabo de cavalo e tiara com antena de bolinha (balança no vento).
-      const tail = outlined('M-34 -16 Q-66 -12 -62 26 Q-56 10 -40 4 Z', hair, 5);
-      const hairSvg = outlined('M-38 -2 Q-40 -38 0 -40 Q32 -40 38 -14 Q20 -26 -2 -26 Q-24 -24 -30 0 Z', hair, 5);
-      const band = line('M-36 -16 Q0 -44 34 -18', 9, INK) + line('M-36 -16 Q0 -44 34 -18', 4.5, color);
-      const antenna =
-        `<g transform="rotate(${-flow * 0.6} 0 -36)">` +
-        line('M0 -36 Q-6 -56 4 -74', 5) +
-        oval(5, -80, 11, 11, color, 5) +
-        shine('M0 -84 Q3 -88 8 -88', 3) +
-        '</g>';
-      return tail + head + hairSvg + ear + band + antenna + faceSvg;
-    }
-    case 3: {
-      // Capuz de gato na cor do jogador, com o rosto na abertura.
-      const hood =
-        outlined('M-30 -24 L-38 -66 L-6 -40 Z', color, LW) +
-        outlined('M14 -40 L38 -66 L36 -22 Z', color, LW) +
-        line('M-31 -34 L-33 -52 L-17 -40 M22 -38 L33 -52 L32 -36', 4, glow) +
-        outlined('M-44 4 Q-46 -42 0 -44 Q44 -44 44 2 Q44 40 2 42 Q-42 42 -44 4 Z', color, LW);
-      const opening = oval(8, 4, 32, 30, skin, 5);
-      return hood + opening + faceArt(face, true) + line('M-30 34 Q-22 40 -14 38', 4, dark);
-    }
-    default: {
-      // Cabelo ruivo com franja e boina de pintor.
-      const hairSvg =
-        outlined('M-40 4 Q-46 -30 -10 -38 Q24 -42 38 -16 Q24 -22 10 -18 Q2 -8 -8 -18 Q-20 -10 -26 4 Q-34 14 -40 4 Z', hair, 5);
-      const beret =
-        `<g transform="rotate(${-8 - flow * 0.1} 0 -36)">` +
-        outlined('M-44 -30 Q-46 -58 -2 -60 Q42 -60 44 -34 Q20 -24 -44 -30 Z', color, LW) +
-        line('M-2 -60 L2 -72', 6) +
-        shine('M-30 -46 Q-18 -54 -4 -54', 4, 0.6) +
-        '</g>';
-      return head + hairSvg + ear + faceSvg + beret;
-    }
-  }
-}
-
-/** Tênis em `foot`, apontando para a frente, inclinado com a canela. */
-function shoe([x, y]: readonly [number, number], shin: number): string {
+/** Cabeça com orelha: a sombra de segundo tom contorna a nuca e o queixo. */
+function cabecaBase(skin: string): string {
+  const s = shade(skin, 0.84);
   return (
-    `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${(-shin * 0.5).toFixed(1)})">` +
-    outlined('M-11 -6 Q-13 9 -3 9 L18 9 Q25 8 23 1 Q20 -6 8 -6 Z', SHOE, 5) +
-    line('M-10 5 L22 5', 3, PALETTE.cinzaClaro) +
-    '</g>'
+    `<ellipse cx="0" cy="0" rx="41" ry="38" fill="${skin}"/>` +
+    tom('M-40 -6 A41 38 0 0 0 18 34 A48 46 0 0 1 -40 -6 Z', s) +
+    `<ellipse cx="0" cy="0" rx="41" ry="38" fill="none" stroke="${INK}" stroke-width="${LW * 0.8}"/>`
+  );
+}
+const orelha = (skin: string): string => oval(-24, 8, 8, 9.5, skin, 4.4) + line('M-26 5 Q-22 8 -25 12', 2.8, shade(skin, 0.68));
+
+/** Cabeça e cabelo de cada vaga, sem o rosto nem o que balança. */
+function cabecaArt(slot: number, color: string): string {
+  const { skin, hair } = lookOf(slot);
+  const luz = shade(hair, 1.28);
+  switch (slot) {
+    case 0:
+      // Topete espetado para a frente.
+      return cabecaBase(skin) + orelha(skin) +
+        outlined('M-39 2 Q-47 -38 -8 -43 Q26 -46 41 -20 Q30 -22 24 -28 Q22 -16 10 -25 Q6 -14 -6 -24 Q-14 -12 -22 -14 Q-27 -4 -30 3 Q-36 6 -39 2 Z', hair, 4.8) +
+        line('M-32 -20 Q-26 -33 -12 -36', 4, luz);
+    case 1: {
+      const curls = [[-37, 0, 12], [-34, -20, 15], [27, -29, 13], [-18, -37, 16], [6, -41, 16]] as const;
+      return cabecaBase(skin) +
+        curls.map(([x, y, r]) => oval(x, y, r, r, hair, 4.6)).join('') +
+        `<path d="M-38 -4 Q-34 -30 0 -36 Q22 -36 30 -24 Q8 -28 -10 -18 Q-26 -10 -32 2 Z" fill="${hair}"/>` +
+        line('M-40 -22 Q-38 -29 -32 -30 M-24 -43 Q-19 -48 -13 -47 M2 -50 Q8 -52 13 -49', 3.6, luz) + orelha(skin);
+    }
+    case 2:
+      return cabecaBase(skin) +
+        outlined('M-39 4 Q-45 -40 0 -43 Q36 -43 41 -14 Q30 -20 24 -27 Q8 -14 -14 -20 Q-26 -14 -29 4 Q-35 9 -39 4 Z', hair, 4.8) +
+        line('M10 -30 Q20 -30 27 -24', 3.6, luz) + orelha(skin) +
+        line('M-38 -16 Q-4 -50 36 -22', 10, INK) + line('M-38 -16 Q-4 -50 36 -22', 5, color);
+    case 3: {
+      const escuro = shade(color, 0.78);
+      return `<path d="M-45 5 Q-48 -44 0 -46 Q46 -46 46 3 Q46 42 2 43 Q-44 43 -45 5 Z" fill="${color}"/>` +
+        tom('M-45 5 Q-44 43 2 43 Q22 43 34 34 Q-22 40 -36 -20 Q-45 -10 -45 5 Z', escuro) +
+        outlined('M-45 5 Q-48 -44 0 -46 Q46 -46 46 3 Q46 42 2 43 Q-44 43 -45 5 Z', 'none', LW * 0.8) +
+        oval(9, 4, 34, 31, skin, 4.4) + tom('M-22 14 Q-12 33 12 33.5 Q-6 28 -14 6 Z', shade(skin, 0.84)) +
+        outlined('M-14 -18 Q2 -31 30 -22 Q20 -15 10 -21 Q4 -10 -14 -18 Z', lookOf(slot).hair, 4) +
+        shine('M-28 -30 Q-18 -39 -4 -40', 4, 0.5);
+    }
+    default:
+      return cabecaBase(skin) +
+        outlined('M-40 8 Q-50 -32 -10 -40 Q26 -44 41 -14 Q26 -20 14 -26 Q8 -10 -8 -20 Q-18 -6 -26 8 Q-34 20 -40 8 Z', hair, 4.8) +
+        line('M-34 0 Q-35 -14 -26 -22', 3.8, luz) + orelha(skin) +
+        // Sardas.
+        `<g fill="${shade(skin, 0.7)}"><circle cx="-9" cy="12" r="1.8"/><circle cx="-4" cy="15" r="1.8"/><circle cx="-13" cy="16" r="1.8"/></g>`;
+  }
+}
+
+/** Moletom com capuz caído, barra, bolso e crachá, em coordenadas do quadril. */
+function troncoArt(color: string, glow: string): string {
+  const dark = shade(color, 0.78);
+  const corpo = 'M-25 -58 Q0 -68 25 -58 Q33 -30 32 -3 Q2 9 -31 -3 Q-33 -30 -25 -58 Z';
+  return (
+    `<path d="${corpo}" fill="${color}"/>` +
+    tom('M-25 -58 Q-33 -30 -31 -3 Q2 9 32 -3 L32 -12 Q-6 0 -17 -20 Q-22 -38 -15 -61 Z', dark) +
+    line('M-31 -12 Q2 -1 32 -12', 3, INK).replace('/>', ' opacity="0.55"/>') +
+    line('M-8 -24 Q4 -19 20 -24', 3.6, dark) +
+    outlined(corpo, 'none', LW) +
+    line('M-6 -61 L6 -44 L17 -61', 3, glow) +
+    outlined('M-3 -46 L15 -46 L15 -29 L-3 -29 Z', WHITE, 3.4) +
+    line('M1.5 -40 L10.5 -40', 2.8, PALETTE.laranja) + line('M1.5 -34.5 L8 -34.5', 2.2, PALETTE.cinza)
   );
 }
 
-function leg(hip: readonly [number, number], [a, b]: readonly [number, number], dark: boolean): string {
-  const knee = along(hip, a, THIGH);
-  const foot = along(knee, b, SHIN);
-  return capsule([hip, knee, foot], 19, dark ? shade(PANTS, 0.82) : PANTS, LW) + shoe(foot, b);
-}
-
-/** Estrelinha de quatro pontas (faísca do pincel). */
-function glint(x: number, y: number, r: number, fill: string): string {
-  const k = r * 0.32;
-  return outlined(`M${x} ${y - r} L${x + k} ${y - k} L${x + r} ${y} L${x + k} ${y + k} L${x} ${y + r} L${x - k} ${y + k} L${x - r} ${y} L${x - k} ${y - k} Z`, fill, 2.5);
+/** Tênis no tornozelo (0, 0), apontando para a frente: bico redondo, sola grossa e faixa na cor do jogador. */
+function tenisArt(color: string): string {
+  return (
+    outlined('M-13 -6 Q-15 11 -4 11 L21 11 Q30 10 28 1 Q24 -7 11 -8 Z', WHITE, 4.8) +
+    line('M-10 6.5 L25 6.5', 3.2, PALETTE.cinzaClaro) + line('M2 -5 L6 3', 4, color)
+  );
 }
 
 const WOOD = '#b9773f';
-const FERRULE = PALETTE.cinzaClaro;
 
 /**
- * Pincel-varinha (pedido do usuário em 2026-11-04): o riscote atira a tinta pela ponta de um pincel,
- * como mágica. Desenhado ao longo do antebraço (ângulo `b`), saindo da mão: em coordenadas locais ele
- * aponta para +y, com o cabo atrás da mão, a virola e as cerdas molhadas de tinta azul na ponta.
- * `magic`: faíscas na ponta (2 no tiro, 1 logo depois).
+ * Pincel-varinha (pedido do usuário em 2026-11-04): o riscote atira a tinta pela ponta de um pincel, como
+ * mágica. Aponta para +y a partir da mão, com o cabo atrás dela e as cerdas molhadas de tinta azul.
  */
-function brush(hand: readonly [number, number], b: number, magic = 0): string {
-  const body =
-    outlined('M-4.5 -12 Q-4.5 -16 0 -16 Q4.5 -16 4.5 -12 L5.5 26 L-5.5 26 Z', WOOD, 3.5) +
-    line('M-1.5 -10 L-1 22', 2, shade(WOOD, 1.35)) +
-    outlined('M-6.5 26 L6.5 26 L6.5 34 L-6.5 34 Z', FERRULE, 3.5) +
-    line('M-6 30 L6 30', 1.6, PALETTE.cinza) +
-    outlined('M-6.5 34 Q-8 45 0 56 Q8 45 6.5 34 Z', PALETTE.azul, 3.5) +
-    line('M-2.5 38 Q-2.5 46 0 51', 2, WHITE).replace('/>', ' opacity="0.6"/>');
-  const sparks =
-    magic >= 2
-      ? `<circle cx="0" cy="64" r="11" fill="${PALETTE.amarelo}" opacity="0.35"/>` + glint(0, 66, 11, PALETTE.amarelo) + glint(-12, 56, 6, WHITE) + glint(12, 58, 7, WHITE) + glint(4, 80, 5, PALETTE.amarelo)
-      : magic === 1
-        ? glint(-6, 66, 6, PALETTE.amarelo) + glint(8, 72, 4, WHITE)
-        : '';
-  return `<g transform="translate(${hand[0].toFixed(1)} ${hand[1].toFixed(1)}) rotate(${(-b).toFixed(1)})">${body}${sparks}</g>`;
-}
-
-function arm(shoulder: readonly [number, number], [a, b]: readonly [number, number], color: string, skin: string, holding = false, magic = 0): string {
-  const elbow = along(shoulder, a, UPPER);
-  const hand = along(elbow, b, FORE);
-  // A mão vem por cima do cabo, segurando o pincel.
-  return capsule([shoulder, elbow, hand], 16, color, LW) + (holding ? brush(hand, b, magic) : '') + oval(hand[0], hand[1], 9, 9, skin, 5);
-}
-
-/** Moletom com bolso, punho e crachá, em coordenadas do quadril (centro do quadril em 0, 0). */
-function torsoArt(color: string, glow: string): string {
-  const dark = shade(color, 0.75);
+function pincelArt(): string {
   return (
-    outlined('M-27 -70 Q0 -82 27 -70 L34 -6 Q2 6 -32 -6 Z', color, LW) +
-    line('M-30 -14 Q2 -4 33 -14', 4, dark) +
-    line('M-10 -34 Q4 -28 18 -34', 3.5, dark) +
-    // Cordão do crachá e o crachá branco.
-    line('M-12 -72 L4 -48 L16 -72', 3, glow) +
-    outlined('M-3 -50 L13 -50 L13 -34 L-3 -34 Z', WHITE, 3.5) +
-    line('M0 -42 L10 -42', 2.4, PALETTE.laranja) +
-    shine('M-18 -66 Q-22 -48 -22 -30', 4, 0.35)
+    outlined('M-5 -16 Q-5 -21 0 -21 Q5 -21 5 -16 L6 27 L-6 27 Z', WOOD, 3.6) +
+    line('M-1.5 -14 L-1.5 22', 2.2, shade(WOOD, 1.35)) +
+    outlined('M-7.5 26 L7.5 26 L7.5 35 L-7.5 35 Z', PALETTE.cinzaClaro, 3.6) +
+    outlined('M-7.5 35 Q-12 48 0 63 Q12 48 7.5 35 Z', PALETTE.azul, 3.6) +
+    line('M-3.5 40 Q-4 48 0 55', 2.4, WHITE).replace('/>', ' opacity="0.65"/>')
   );
 }
+/** Da mão à ponta das cerdas. */
+const PINCEL = 63;
 
-function figure(slot: number, color: string, s: Skeleton, ground = true): string {
-  const glow = PLAYER_GLOWS[slot] ?? color;
-  const { skin } = LOOKS[slot] ?? LOOKS[0]!;
-  const back = shade(color, 0.82);
-  const hip = s.hip;
-  const shoulderBack = offset(hip, s.lean, -20, -64);
-  const shoulderFront = offset(hip, s.lean, 20, -64);
-  const head = offset(hip, s.lean, 4, -120);
-  const shadow = ground ? `<ellipse cx="100" cy="292" rx="40" ry="7" fill="${INK}" opacity="0.16"/>` : '';
-  return (
-    shadow +
-    arm(shoulderBack, s.arms[0], back, shade(skin, 0.9)) +
-    leg(offset(hip, s.lean, -9, -2), s.legs[0], true) +
-    leg(offset(hip, s.lean, 9, -2), s.legs[1], false) +
-    `<g transform="translate(${hip[0]} ${hip[1]}) rotate(${s.lean})">${torsoArt(color, glow)}</g>` +
-    arm(shoulderFront, s.arms[1], color, skin, true, s.magic ?? 0) +
-    `<g transform="translate(${head[0].toFixed(1)} ${head[1].toFixed(1)}) rotate(${s.lean + s.tilt}) scale(1.1)">${headArt(slot, color, glow, s.face, s.flow)}</g>`
-  );
+/** Estrelinha de quatro pontas (faísca do pincel), raio 10. */
+function faiscaArt(fill: string): string {
+  const k = 3.2;
+  return outlined(`M0 -10 L${k} -${k} L10 0 L${k} ${k} L0 10 L-${k} ${k} L-10 0 L-${k} -${k} Z`, fill, 2.4);
 }
 
-/** Estrelinha amarela de tontura. */
-function star(x: number, y: number, r: number): string {
+/** Estrela amarela de tontura, raio 11. */
+function estrelaArt(): string {
   const pts = Array.from({ length: 10 }, (_, i) => {
     const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
-    const rr = i % 2 === 0 ? r : r * 0.45;
-    return `${(x + Math.cos(a) * rr).toFixed(1)} ${(y + Math.sin(a) * rr).toFixed(1)}`;
+    const r = i % 2 === 0 ? 12 : 5.6;
+    return `${(Math.cos(a) * r).toFixed(1)} ${(Math.sin(a) * r).toFixed(1)}`;
   });
-  return outlined(`M${pts.join(' L')} Z`, PALETTE.amarelo, 3.5);
+  return outlined(`M${pts.join(' L')} Z`, PALETTE.amarelo, 3.4);
 }
 
-/** Derrubado: deitado de costas, olhos em X, língua de fora e estrelinhas girando. */
-function knockedDown(slot: number, color: string): string {
-  const lying: Skeleton = { hip: [100, 210], lean: 0, legs: [[-8, 4], [12, 24]], arms: [[-40, -10], [50, 80]], tilt: -10, face: 'tonto', flow: 0 };
-  return (
-    `<ellipse cx="100" cy="292" rx="86" ry="8" fill="${INK}" opacity="0.16"/>` +
-    `<g transform="translate(196 262) rotate(-90) scale(0.56) translate(-100 -290)">${figure(slot, color, lying, false)}</g>` +
-    star(36, 196, 11) +
-    star(64, 182, 8) +
-    star(14, 214, 7)
-  );
+export interface Peca {
+  svg: string;
+  /** Caixa do desenho, com o contorno: x, y, largura, altura. */
+  box: readonly [number, number, number, number];
 }
 
-/** SVG de um riscote numa pose (viewBox 200 × 340; pés em y ≈ 290; olhando para a direita). */
-export function riscoteSvg(slot: number, color: string, pose: Pose, variant = 0): string {
-  if (pose === 'derrubado') return svgDoc(VIEWBOX, knockedDown(slot, color), variant);
-  const s = pose.startsWith('corre') ? runSkeleton(Number(pose.slice(5))) : SKELETONS[pose as keyof typeof SKELETONS];
-  const air = pose === 'pulando' || pose === 'caindo' || pose === 'caindo1' || pose === 'topo';
-  return svgDoc(VIEWBOX, figure(slot, color, s, !air), variant);
+/** Peças de uma vaga (com a cor dela) e as comuns a todas. As caixas são folgadas; sobra é transparente. */
+export function pecasDoRiscote(slot: number, color: string): Record<string, Peca> {
+  const glow = glowOf(slot, color);
+  const id = (nome: string) => `${nome}-${slot}`;
+  const pecas: Record<string, Peca> = {
+    [id('cabeca')]: { svg: cabecaArt(slot, color), box: [-60, -64, 116, 116] },
+    [id('tronco')]: { svg: troncoArt(color, glow), box: [-40, -70, 80, 82] },
+    [id('tenis')]: { svg: tenisArt(color), box: [-20, -14, 54, 32] },
+  };
+  if (slot === 0) {
+    // Chapéu de festa, girando pela aba.
+    pecas['chapeu'] = {
+      svg:
+        `<path d="M-25 2 L3 -60 L28 2 Q1 11 -25 2 Z" fill="${color}"/>` + tom('M-25 2 L3 -60 L6 -53 Q-10 -20 -8 6 Q-17 5 -25 2 Z', shade(color, 0.78)) +
+        line('M-9 -23 L18 -18 M-1 -42 L12 -39', 5, glow) + outlined('M-25 2 L3 -60 L28 2 Q1 11 -25 2 Z', 'none', 5) + oval(3, -63, 10, 10, PALETTE.amarelo, 4.6) + shine('M-1 -66 Q2 -69 6 -68', 2.6),
+      box: [-34, -80, 72, 94],
+    };
+  } else if (slot === 2) {
+    pecas['rabo'] = { svg: outlined('M4 -8 Q-34 -12 -36 30 Q-37 40 -29 33 Q-20 15 6 10 Z', lookOf(slot).hair, 4.8) + line('M-6 -4 Q-24 -2 -28 18', 3.6, shade(lookOf(slot).hair, 1.28)) + oval(0, 1, 6, 9, color, 4), box: [-46, -18, 60, 66] };
+    pecas['bolinha'] = { svg: oval(0, 0, 11, 11, color, 4.6) + shine('M-5 -4 Q-2 -7 3 -7', 3), box: [-16, -16, 32, 32] };
+  } else if (slot === 3) {
+    const orelhaGato = (d: string, dentro: string) => outlined(d, color, 4.8) + `<path d="${dentro}" fill="${PALETTE.rosa}"/>`;
+    pecas['gato0'] = { svg: orelhaGato('M-17 8 L-13 -32 L17 -6 Z', 'M-8 -2 L-8 -19 L7 -6 Z'), box: [-24, -40, 48, 56] };
+    pecas['gato1'] = { svg: orelhaGato('M-17 -6 L13 -32 L17 8 Z', 'M-7 -6 L8 -19 L8 -2 Z'), box: [-24, -40, 48, 56] };
+  } else if (slot === 4) {
+    pecas['boina'] = {
+      svg:
+        `<path d="M-45 4 Q-52 -27 -2 -30 Q46 -30 45 0 Q20 11 -45 4 Z" fill="${color}"/>` + tom('M-45 4 Q-49 -14 -30 -23 Q-34 -4 45 -4 L45 0 Q20 11 -45 4 Z', shade(color, 0.78)) +
+        outlined('M-45 4 Q-52 -27 -2 -30 Q46 -30 45 0 Q20 11 -45 4 Z', 'none', 4.8) + line('M0 -30 L4 -41', 6) + shine('M-24 -19 Q-12 -25 2 -24', 4, 0.6),
+      box: [-56, -48, 110, 64],
+    };
+  }
+  return pecas;
+}
+
+export function pecasComuns(): Record<string, Peca> {
+  const pecas: Record<string, Peca> = {
+    pincel: { svg: pincelArt(), box: [-14, -26, 28, 94] },
+    faisca: { svg: faiscaArt(PALETTE.amarelo), box: [-13, -13, 26, 26] },
+    brilho: { svg: faiscaArt(WHITE), box: [-13, -13, 26, 26] },
+    estrela: { svg: estrelaArt(), box: [-16, -16, 32, 32] },
+  };
+  for (const r of ROSTOS) pecas[`rosto-${r}`] = { svg: rostoArt(r), box: [-24, -36, 76, 78] };
+  return pecas;
+}
+
+// ---------------------------------------------------------------- montagem
+
+/** Onde o boneco é desenhado: texto SVG ou canvas. `dentro` empilha uma transformação. */
+export interface Pena {
+  dentro(x: number, y: number, giro: number, sx: number, sy: number, desenhar: () => void): void;
+  peca(id: string, alfa?: number): void;
+  /** Membro em cápsula: contorno marinho por baixo e o miolo por cima. */
+  membro(pontos: readonly Ponto[], largura: number, cor: string, contorno: number): void;
+  bola(x: number, y: number, r: number, cor: string, contorno: number, alfa?: number): void;
+}
+
+/** Joelho entre o quadril e o tornozelo, sempre dobrando para a frente; o pé longe demais vem junto. */
+function joelho(quadril: Ponto, pe: Ponto): { knee: [number, number]; foot: [number, number] } {
+  const dx = pe[0] - quadril[0];
+  const dy = pe[1] - quadril[1];
+  const dist = Math.max(1, Math.hypot(dx, dy));
+  const d = Math.min(Math.max(dist, 12), THIGH + SHIN - 0.6);
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const a = (THIGH * THIGH - SHIN * SHIN + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, THIGH * THIGH - a * a));
+  return { knee: [quadril[0] + ux * a + uy * h, quadril[1] + uy * a - ux * h], foot: [quadril[0] + ux * d, quadril[1] + uy * d] };
+}
+
+const quadril = (p: Postura): [number, number] => [100 + p.hx, HIP_Y + p.hy];
+const ombro = (p: Postura, dx: number): [number, number] => offset(quadril(p), p.lean, dx, -51);
+
+/** Ponta do pincel, em unidades do desenho (para os efeitos saírem dela). */
+export function pontaDoPincel(p: Postura): [number, number] {
+  return along(along(along(ombro(p, 18), p.a1u, UPPER), p.a1f, FORE), p.a1f + p.pulso, PINCEL);
+}
+
+function perna(pena: Pena, slot: number, p: Postura, atras: boolean): void {
+  const h = offset(quadril(p), p.lean * 0.5, atras ? -11 : 11, 0);
+  const pe: Ponto = atras ? [100 + p.f0x, ANKLE_Y - p.f0y] : [100 + p.f1x, ANKLE_Y - p.f1y];
+  const { knee, foot } = joelho(h, pe);
+  pena.membro([h, knee, foot], 20, atras ? shade(PANTS, 0.8) : PANTS, LW);
+  pena.dentro(foot[0], foot[1], atras ? p.f0a : p.f1a, 1, 1, () => pena.peca(`tenis-${slot}`));
+}
+
+function braco(pena: Pena, slot: number, color: string, p: Postura, d: Detalhes, atras: boolean): void {
+  const { skin } = lookOf(slot);
+  const [u, f] = atras ? [p.a0u, p.a0f] : [p.a1u, p.a1f];
+  const s = ombro(p, atras ? -18 : 18);
+  const cotovelo = along(s, u, UPPER);
+  const mao = along(cotovelo, f, FORE);
+  const cor = atras ? shade(color, 0.8) : color;
+  pena.membro([s, cotovelo, mao], 17, cor, LW);
+  // Punho do moletom.
+  pena.membro([along(mao, f, -9), along(mao, f, -7)], 17, shade(cor, 0.78), 0);
+  if (!atras) {
+    pena.dentro(mao[0], mao[1], -(f + p.pulso), 1, 1, () => {
+      pena.peca('pincel');
+      if (d.carga > 0) {
+        pena.bola(0, 52, 10 + 14 * d.carga, PALETTE.amarelo, 0, 0.25 + 0.25 * d.carga);
+        pena.bola(0, 52, 5 + 7 * d.carga, WHITE, 0, 0.6);
+      }
+      if (d.magia > 0) {
+        const m = d.magia;
+        const faisca = (id: string, x: number, y: number, r: number) => pena.dentro(x, y, 60 * (1 - m), r * m, r * m, () => pena.peca(id));
+        pena.bola(0, 66, 17 * m, PALETTE.amarelo, 0, 0.4 * m);
+        faisca('faisca', 0, 76, 1.5);
+        faisca('brilho', -17, 62, 0.8);
+        faisca('brilho', 17, 64, 0.95);
+        faisca('faisca', 7, 98 - 10 * m, 0.7);
+      }
+    });
+  }
+  pena.bola(mao[0], mao[1], 9.5, atras ? shade(skin, 0.88) : skin, 4.6);
+}
+
+/** Cachecol voando: duas pontas em fita, que ondulam com o vento atrasado. */
+function pontasDoCachecol(pena: Pena, color: string, d: Detalhes): void {
+  const fita = (base: number, comprimento: number, cor: string) => {
+    const pontos: Array<[number, number]> = [[-20, 38]];
+    for (let i = 1; i <= 4; i++) {
+      const k = i / 4;
+      const vento = d.vento * (1 - k) + d.ventoPonta * k;
+      const giro = -Math.max(-20, Math.min(150, base + vento * 1.5 + 9 * Math.sin(k * 5 + d.ventoPonta * 0.14)));
+      pontos.push(along(pontos[i - 1]!, giro, comprimento / 4));
+    }
+    pena.membro(pontos, 11, cor, 4.6);
+  };
+  fita(24, 40, shade(color, 0.78));
+  fita(44, 48, color);
+}
+
+function cabeca(pena: Pena, slot: number, color: string, d: Detalhes): void {
+  const v = d.vento;
+  if (slot === 1) pontasDoCachecol(pena, color, d);
+  if (slot === 2) pena.dentro(-37, -8, v * 0.8, 1, 1, () => pena.peca('rabo'));
+  if (slot === 3) {
+    pena.dentro(-25, -36, -v * 0.35, 1, 1, () => pena.peca('gato0'));
+    pena.dentro(27, -35, -v * 0.35, 1, 1, () => pena.peca('gato1'));
+  }
+  pena.peca(`cabeca-${slot}`);
+  if (slot === 3) pena.dentro(3, 1, 0, 0.92, 0.92, () => pena.peca(`rosto-${d.rosto}`));
+  else pena.peca(`rosto-${d.rosto}`);
+  if (slot === 0) pena.dentro(-2, -33, 8 - v * 0.3, 1, 1 + Math.min(0.12, Math.abs(v) * 0.002), () => pena.peca('chapeu'));
+  if (slot === 1) {
+    pena.membro([[-27, 34], [-8, 42], [12, 42], [30, 34]], 13, color, 4.6);
+    pena.membro([[-22, 34], [-6, 40], [10, 40]], 3, glowOf(slot, color), 0);
+  }
+  if (slot === 2) {
+    // Antena: a haste verga e a bolinha chega depois.
+    const meio = along([0, -38], 180 + v * 0.5, 16);
+    const ponta = along(meio, 180 + d.ventoPonta * 1.3, 18);
+    pena.membro([[0, -38], meio, ponta], 5, INK, 0);
+    pena.dentro(ponta[0], ponta[1] - 7, 0, 1, 1, () => pena.peca('bolinha'));
+  }
+  if (slot === 4) pena.dentro(-1, -32 - Math.max(0, v) * 0.1, -9 - v * 0.22, 1, 1, () => pena.peca('boina'));
+}
+
+/** Monta o boneco inteiro, de trás para a frente. */
+export function desenharRiscote(pena: Pena, slot: number, color: string, p: Postura, d: Detalhes): void {
+  const h = quadril(p);
+  if (d.arco && d.arco.forca > 0.02) {
+    // O pincel cortando o ar: um leque claro que afina para onde ele veio.
+    const s = ombro(p, 18);
+    const n = 24;
+    for (let i = 0; i < n; i++) {
+      const k = (i + 1) / n;
+      const [x, y] = along(s, d.arco.de + (d.arco.ate - d.arco.de) * k, UPPER + FORE + PINCEL * 0.7);
+      pena.bola(x, y, 2 + 10 * k, k > 0.6 ? WHITE : PALETTE.amarelo, 0, d.arco.forca * k * 0.4);
+    }
+  }
+  braco(pena, slot, color, p, d, true);
+  perna(pena, slot, p, true);
+  perna(pena, slot, p, false);
+  pena.dentro(h[0], h[1], p.lean, 1, 1, () => pena.peca(`tronco-${slot}`));
+  braco(pena, slot, color, p, d, false);
+  const c = offset(h, p.lean, 5, -102 + p.hd);
+  pena.dentro(c[0], c[1], p.lean * 0.6 + p.tilt, HEAD_SCALE, HEAD_SCALE, () => cabeca(pena, slot, color, d));
+  if (d.estrelas) {
+    const { volta, alfa } = d.estrelas;
+    for (let i = 0; i < 3; i++) {
+      const a = volta + (i * Math.PI * 2) / 3;
+      const s = 1 + 0.3 * Math.sin(a);
+      pena.dentro(c[0] + 58 * Math.cos(a), c[1] - 62 + 13 * Math.sin(a), a * 40, s, s, () => pena.peca('estrela', alfa));
+    }
+  }
+}
+
+/** Pena que escreve SVG. */
+class PenaSvg implements Pena {
+  texto = '';
+  private readonly pecas: Record<string, Peca>;
+  constructor(pecas: Record<string, Peca>) {
+    this.pecas = pecas;
+  }
+  dentro(x: number, y: number, giro: number, sx: number, sy: number, desenhar: () => void): void {
+    this.texto += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${giro.toFixed(1)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)})">`;
+    desenhar();
+    this.texto += '</g>';
+  }
+  peca(id: string, alfa = 1): void {
+    const svg = this.pecas[id]?.svg ?? '';
+    this.texto += alfa < 1 ? `<g opacity="${alfa.toFixed(2)}">${svg}</g>` : svg;
+  }
+  membro(pontos: readonly Ponto[], largura: number, cor: string, contorno: number): void {
+    this.texto += contorno > 0 ? capsule(pontos, largura, cor, contorno) : line(pontos.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' '), largura, cor);
+  }
+  bola(x: number, y: number, r: number, cor: string, contorno: number, alfa = 1): void {
+    this.texto += contorno > 0 ? oval(x, y, r, r, cor, contorno) : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${cor}" opacity="${alfa.toFixed(2)}"/>`;
+  }
+}
+
+const QUADRO_INTEIRO = `${QUADRO.x} ${QUADRO.y} ${QUADRO.w} ${QUADRO.h}`;
+/** Recorte justo do boneco de pé, para a escolha de personagem. */
+export const RETRATO = '-8 -36 212 340';
+
+/** SVG de um riscote numa postura (de pé, se nada for dito), olhando para a direita. */
+export function riscoteSvg(slot: number, color: string, postura: Postura = DE_PE, detalhes: Detalhes = SEM_DETALHES, quadro: string = QUADRO_INTEIRO): string {
+  const pena = new PenaSvg({ ...pecasComuns(), ...pecasDoRiscote(slot, color) });
+  desenharRiscote(pena, slot, color, postura, detalhes);
+  return svgDoc(quadro, `<ellipse cx="100" cy="292" rx="42" ry="7" fill="${INK}" opacity="0.16"/>${pena.texto}`);
 }

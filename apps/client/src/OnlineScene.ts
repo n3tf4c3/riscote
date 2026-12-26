@@ -95,8 +95,9 @@ import { capituloDe, visualDe } from './art/capitulos';
 import { Ambiente } from './ambiente';
 import { ITEM_LIQUIDS } from './art/items';
 import { ArtLayer } from './art/layer';
-import { PLAYER_GLOWS } from './art/riscote';
-import { RES, arenaSpecs, artSize, commonSpecs, loadArt, protecaoKey, riscoteKey, type ArtSpec } from './art/textures';
+import { PLAYER_GLOWS, RISCOTE_K } from './art/riscote';
+import { RES, arenaSpecs, artSize, commonSpecs, loadArt, protecaoKey, type ArtSpec } from './art/textures';
+import { CamadaBonecos, carregarPecas } from './art/boneco';
 import { ROUNDED } from './art/capa';
 import {
   INK,
@@ -226,11 +227,15 @@ export class OnlineScene extends Phaser.Scene {
   private bannerShown = '';
   /** Arte de pincel; enquanto as texturas não ficam prontas, a cena desenha o greybox. */
   private art: ArtLayer | null = null;
+  /** Os riscotes articulados; nascem junto com a arte. */
+  private bonecos: CamadaBonecos | null = null;
   /** Só na página do chefe. */
   private bossView: BossView | null = null;
   private generation = 0;
   /** Último disparo visto de cada jogador (por slot), para a pose de tiro. */
   private shotAt: number[] = [];
+  /** O último disparo de cada um foi a tinta concentrada. */
+  private shotBig: boolean[] = [];
   /** Quando o jogador local apertou o ataque (−1 = solto), para o brilho da carga. */
   private holdStart = -1;
   /** O aperto atual do jogador local chutou: soltar não atira. */
@@ -239,8 +244,8 @@ export class OnlineScene extends Phaser.Scene {
   private chargeFull: boolean[] = [];
   /** Último brilhinho do rastro de cada gota. */
   private dropTrail = new Map<string, number>();
-  /** Tintas concentradas de outros jogadores já anunciadas; faíscas da carga de cada um. */
-  private seenBig = new Set<string>();
+  /** Gotas de outros jogadores que já viraram gesto de tiro; faíscas da carga de cada um. */
+  private shotSeen = new Set<string>();
   private chargeSparkAt: number[] = [];
   /** Jogadores com o brilho da carga desenhado neste quadro; os outros têm os sons da carga desligados. */
   private chargeSeen = new Set<number>();
@@ -339,6 +344,7 @@ export class OnlineScene extends Phaser.Scene {
     this.prevY = session.local.y;
     this.lastFrame = performance.now();
     this.shotAt = [];
+    this.shotBig = [];
     this.holdStart = -1;
     this.kickedHold = false;
     this.chargeFull = [];
@@ -367,6 +373,7 @@ export class OnlineScene extends Phaser.Scene {
     this.bossView = bossPage ? new BossView(this, this.fx, arena, { boss: DEPTH_ENEMY - 0.2, hazard: DEPTH_ENEMY + 0.4, text: DEPTH_BANNER }, visual.chefe) : null;
 
     this.art = null;
+    this.bonecos = null;
     const generation = ++this.generation;
     const common = [...commonSpecs(PLAYER_COLORS, visual.pele), ...(visual.poderes?.() ?? []), ...(bossPage ? bossSpecs(visual.chefe) : [])];
     // Primeiro a variação 0 de cada desenho; as outras da linha viva carregam depois, sem segurar o jogo.
@@ -379,11 +386,13 @@ export class OnlineScene extends Phaser.Scene {
     this.parallax = { x: 0, y: 0 };
     this.ambiente = new Ambiente(this, ground.camadas.length > 0 ? (temaPedido ?? '') : '', w, h, DEPTH_AMBIENTE);
     const baseTubo = showTubes ? ground.baseTubo : null;
+    const pecas = carregarPecas(PLAYER_COLORS, RISCOTE_K * RES);
     // A arena vem antes dos bonecos: é ela que tira a tela do greybox.
     loadArt(this.textures, [ground.fundo, ground.plataformas, ...ground.camadas.map((c) => c.spec), ...(baseTubo ? [baseTubo] : []), ...first], (done, total) => {
       if (generation === this.generation) this.ctx.loading?.(done, total);
     })
-      .then(() => {
+      .then(() => pecas)
+      .then((prontas) => {
         // A cena pode ter recomeçado (outra arena) enquanto as texturas carregavam.
         if (generation !== this.generation) return;
         greybox.destroy();
@@ -398,6 +407,7 @@ export class OnlineScene extends Phaser.Scene {
         const tube = common.find((s) => s.key === 'tubo');
         for (const t of showTubes && tube ? arena.tubes : []) this.placeTube(tube as ArtSpec, tubeRect(t), baseTubo);
         this.art = new ArtLayer(this, common);
+        this.bonecos = new CamadaBonecos(this, prontas, PLAYER_COLORS, RES);
         return loadArt(this.textures, later);
       })
       .catch((err: unknown) => {
@@ -513,7 +523,9 @@ export class OnlineScene extends Phaser.Scene {
     }
     if (released && localLook && !localLook.down && !this.kickedHold) {
       this.shotAt[session.slot] = now;
-      if (charged && (!inkGauge || localLook.ink >= RULES.chargeInk)) this.chargedSplash(session.slot, localX, localY, localLook.facing);
+      const big = charged && (!inkGauge || localLook.ink >= RULES.chargeInk);
+      this.shotBig[session.slot] = big;
+      if (big) this.chargedSplash(session.slot, localX, localY, localLook.facing);
       else {
         this.shotSplash(session.slot, localX, localY, localLook.facing);
         // Sem tinta no difícil o tiro não sai: no lugar do jato, a caneta seca.
@@ -542,7 +554,7 @@ export class OnlineScene extends Phaser.Scene {
       .map((e) => ({ x: e.x + size / 2 + (e.facing * size) / 2, y: e.y + size / 2 }));
     const dropDirs = this.dropWatch.dirs(drops, now, erasers);
     for (const id of this.dropTrail.keys()) if (!drops.some((d) => d.id === id)) this.dropTrail.delete(id);
-    for (const id of this.seenBig) if (!drops.some((d) => d.id === id)) this.seenBig.delete(id);
+    for (const id of this.shotSeen) if (!drops.some((d) => d.id === id)) this.shotSeen.delete(id);
     const spits = session.spitViews(now);
     const spitDirs = this.watchSpits(spits, live);
     this.updateHint(state.phase, enemies);
@@ -552,6 +564,7 @@ export class OnlineScene extends Phaser.Scene {
     if (art) {
       this.noteShots(remotes, drops, now);
       art.begin(now);
+      this.bonecos?.begin();
       // Antes dos bonecos: eles desenham a sombra no mesmo Graphics de trás.
       this.fx.draw(art, this.fxBack, this.fxFront, DEPTH_FX, DEPTH_FX_FRONT);
       state.items.forEach((item) => {
@@ -670,6 +683,7 @@ export class OnlineScene extends Phaser.Scene {
       this.bossView?.draw(art, this.fxBack, g, session.bossView(now), session.hazardViews(now), now, dt);
       this.drawHud(g, art, state.phase, state.lives, me, now);
       art.end();
+      this.bonecos?.end();
     } else {
       state.items.forEach((item) => drawItem(g, item.x, item.y, item.kind, item.ttl, now));
       state.stains.forEach((stain) => {
@@ -718,7 +732,9 @@ export class OnlineScene extends Phaser.Scene {
     const color = PLAYER_COLORS[slot] ?? GREY;
     const acts = {
       shotAt: this.shotAt[slot] ?? -Infinity,
+      shotBig: this.shotBig[slot] ?? false,
       kickAt: this.kickAt[slot] ?? -Infinity,
+      charge: look.away || look.down ? 0 : Math.min(1, (look.charge ?? 0) / RULES.chargeTime),
       cheerUntil: this.cheerAll ? now + 1 : (this.cheerUntil[slot] ?? -Infinity),
       facing: look.facing,
     };
@@ -727,10 +743,10 @@ export class OnlineScene extends Phaser.Scene {
     if (!look.away) {
       // Sombra de aguada no chão: ancora o boneco e encolhe no ar.
       const lift = motion.onGround || look.down ? 1 : 0.6;
-      this.fxBack.fillStyle(0x6d665a, 0.18 * lift).fillEllipse(x + w / 2, y + h, w * 1.3 * lift * f.sx, 3);
+      this.fxBack.fillStyle(0x6d665a, 0.18 * lift).fillEllipse(x + w / 2, y + h, w * 1.1 * lift * f.sx, 3);
       if (!look.down) this.drawAuras(art, slot, x + w / 2, y + h - AURA_CENTER, look, now, depth - 0.2);
     }
-    art.draw(riscoteKey(slot, f.pose), x + w / 2, y + h, depth, { flip: look.facing < 0, alpha: playerAlpha(look, now), sx: f.sx, sy: f.sy });
+    this.bonecos?.draw(slot, f.postura, f.detalhes, x + w / 2, y + h, depth, { flip: look.facing < 0, alpha: playerAlpha(look, now), sx: f.sx, sy: f.sy });
     drawPlayerOverlay(this.gfx, x, y, params, look, color, isLocal, now, false);
   }
 
@@ -762,9 +778,9 @@ export class OnlineScene extends Phaser.Scene {
     if (!params) return;
     const w = params.playerWidth * TILE;
     const h = params.playerHeight * TILE;
-    // A ponta do pincel-varinha, com o braço esticado à frente (pose `atirando`).
-    const hx = x + w / 2 + facing * w * 1.05;
-    const hy = y + h * 0.4;
+    // A ponta do pincel-varinha, com o braço esticado à frente (`TIRO` em movimento.ts).
+    const hx = x + w / 2 + facing * w * 1.1;
+    const hy = y + h * 0.48;
     // A tinta sai como mágica: faíscas amarelas e brancas na ponta, um respingo azul e um pouco da cor de quem atirou.
     this.fx.sparkle(hx, hy, MAGIC_GOLD, 6, 7);
     this.fx.sparkle(hx, hy, 0xffffff, 3, 5);
@@ -812,8 +828,8 @@ export class OnlineScene extends Phaser.Scene {
     if (!params) return;
     const w = params.playerWidth * TILE;
     const h = params.playerHeight * TILE;
-    const hx = x + w / 2 + facing * w * 1.1;
-    const hy = y + h * 0.4;
+    const hx = x + w / 2 + facing * w * 1.15;
+    const hy = y + h * 0.48;
     this.fx.sparkle(hx, hy, MAGIC_GOLD, 14, 14);
     this.fx.sparkle(hx, hy, 0xffffff, 6, 9);
     this.fx.droplets(hx, hy, 0x2f6fd6, 10, 170, facing > 0 ? 0 : Math.PI, 0.9, true);
@@ -826,12 +842,15 @@ export class OnlineScene extends Phaser.Scene {
   private noteShots(remotes: Array<{ slot: number; x: number; y: number; facing: number; down: boolean }>, drops: Array<{ id: string; slot: number; x: number; y: number; big?: boolean }>, now: number): void {
     for (const d of drops) {
       const r = remotes.find((p) => p.slot === d.slot);
-      if (!r || Math.abs(d.x - r.x) >= TILE * 1.3 || Math.abs(d.y - r.y) >= TILE * 1.3) continue;
-      if (d.big && !this.seenBig.has(d.id) && !r.down) {
+      if (!r || this.shotSeen.has(d.id) || Math.abs(d.x - r.x) >= TILE * 1.3 || Math.abs(d.y - r.y) >= TILE * 1.3) continue;
+      // Uma vez por gota: o gesto do tiro corre inteiro, sem recomeçar enquanto ela está perto.
+      this.shotSeen.add(d.id);
+      if (d.big && !r.down) {
         // Tinta concentrada de outro jogador.
-        this.seenBig.add(d.id);
+        this.shotBig[d.slot] = true;
         this.chargedSplash(r.slot, r.x, r.y, r.facing);
       } else if (!d.big && now - (this.shotAt[d.slot] ?? -Infinity) > SHOT_POSE_MS && !r.down) {
+        this.shotBig[d.slot] = false;
         this.shotSplash(r.slot, r.x, r.y, r.facing);
         som.play('tiro', { x: r.x, slot: r.slot });
       }

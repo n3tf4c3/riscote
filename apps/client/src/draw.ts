@@ -184,7 +184,7 @@ export function drawPlayerOverlay(
   if (look.away) return;
   if (marker) {
     // Marcador acima da cabeça (a arte é mais alta que a caixa de colisão).
-    g.fillStyle(INK).fillTriangle(x + w / 2 - 4, y - 14, x + w / 2 + 4, y - 14, x + w / 2, y - 9);
+    g.fillStyle(INK).fillTriangle(x + w / 2 - 4, y - 22, x + w / 2 + 4, y - 22, x + w / 2, y - 17);
   }
   if (auras && (look.star ?? 0) > 0) {
     const pulse = 0.55 + 0.45 * Math.sin(now / 90);
