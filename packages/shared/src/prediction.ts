@@ -1,7 +1,8 @@
 import { stepDowned, stepPlayer, type PlayerState } from './physics.ts';
 import type { Arena } from './arena.ts';
-import type { MovementParams } from './params.ts';
+import { TILE, type MovementParams } from './params.ts';
 import type { InputMessage, NetPlayer } from './protocol.ts';
+import { RULES } from './world.ts';
 
 /** Campos de simulação vindos da rede (schema usa acessores: copiar campo a campo). */
 export function copyNetPlayer(n: NetPlayer, into: PlayerState): void {
@@ -148,5 +149,113 @@ export class Interpolator<T extends Positioned = RemoteView> {
       if (!pa || Math.hypot(pb.x - pa.x, pb.y - pa.y) > this.snapDist) return pb;
       return { ...pb, x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k };
     });
+  }
+}
+
+/** Quem atirou, como aparece agora na tela: canto do corpo e tamanho dele, em pixels. */
+export interface Shooter {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Ponta do pincel com o braço esticado no tiro: distância do centro do corpo (larguras) e altura (alturas do corpo). */
+export const BRUSH_REACH = 1.1;
+export const BRUSH_HEIGHT = 0.48;
+
+interface Shot extends Shooter {
+  t: number;
+  facing: number;
+}
+
+interface Launch {
+  facing: number;
+  /** Onde a gota apareceu: a interpolação a segura parada ali até chegar o estado seguinte. */
+  x0: number;
+  /** Quando ela começou a voar; até lá, fica presa ao pincel. */
+  t: number;
+  dx: number;
+  dy: number;
+  /** Tempo de voo até a gota desenhada alcançar a de verdade, em ms. */
+  ms: number;
+}
+
+const SHOT_MEMORY_MS = 1000;
+/** Parte da velocidade da gota gasta para ela voltar à posição de verdade: assim ela segue mais rápida que o boneco. */
+const CATCH_UP = 0.35;
+const CATCH_UP_BIG = 0.25;
+const MIN_CATCH_UP_MS = 150;
+const MAX_LEAD = 2.5 * TILE;
+const MAX_LIFT = TILE;
+
+/**
+ * Desenho das gotas de quem joga nesta tela. O boneco é previsto na hora, mas a gota só aparece depois da ida e
+ * volta da rede e da interpolação: correndo, ele já passou do ponto do tiro e ela surgiria atrás dele. Aqui ela
+ * surge na ponta do pincel e alcança a posição de verdade durante o voo. Só muda o desenho: acerto e alcance
+ * continuam do servidor.
+ */
+export class ShotLaunches {
+  private shots = new Map<number, Shot[]>();
+  private launches = new Map<string, Launch | null>();
+
+  /** O jogador `slot` soltou o ataque agora (se o servidor recusar o tiro, o registro só expira). */
+  fire(slot: number, now: number, facing: number, body: Shooter): void {
+    const list = (this.shots.get(slot) ?? []).filter((s) => now - s.t < SHOT_MEMORY_MS);
+    list.push({ ...body, t: now, facing });
+    this.shots.set(slot, list);
+  }
+
+  /** As gotas onde devem ser desenhadas. `shooters`: só quem joga nesta tela; `solid`: ponto dentro de parede. */
+  place<T extends Positioned & { slot: number; big?: boolean }>(drops: readonly T[], now: number, shooters: ReadonlyMap<number, Shooter>, solid: (x: number, y: number) => boolean): T[] {
+    const seen = new Set<string>();
+    const out = drops.map((d) => {
+      seen.add(d.id);
+      const half = ((d.big ? RULES.chargeSize : RULES.dropSize) * TILE) / 2;
+      const body = shooters.get(d.slot);
+      let l = this.launches.get(d.id);
+      if (l === undefined) {
+        const facing = this.facingOf(d, half, now);
+        l = facing && body ? { facing, x0: d.x, t: now, dx: 0, dy: 0, ms: 1 } : null;
+        this.launches.set(d.id, l);
+      }
+      if (!l) return d;
+      if (d.x === l.x0 && body) this.hold(l, d, half, now, body);
+      const left = 1 - (now - l.t) / l.ms;
+      if (left <= 0) return d;
+      // Perto da parede ela não entra: encosta e espera a de verdade.
+      for (let k = left; k > 0.05; k -= 0.1) {
+        const x = d.x + l.dx * k;
+        const y = d.y + l.dy * k;
+        if (!solid(x + half, y + half)) return { ...d, x, y };
+      }
+      return d;
+    });
+    for (const id of this.launches.keys()) if (!seen.has(id)) this.launches.delete(id);
+    return out;
+  }
+
+  /** Ainda no pincel: a distância acompanha o boneco. Já à frente dele (parado, sem atraso ou virado), é zero. */
+  private hold(l: Launch, d: Positioned & { big?: boolean }, half: number, now: number, body: Shooter): void {
+    const lead = Math.min(MAX_LEAD, Math.max(0, (body.x + body.w / 2 - d.x - half) * l.facing + body.w * BRUSH_REACH));
+    const speed = d.big ? RULES.chargeSpeed * CATCH_UP_BIG : RULES.dropSpeed * CATCH_UP;
+    l.t = now;
+    l.dx = lead * l.facing;
+    l.dy = lead === 0 ? 0 : Math.max(-MAX_LIFT, Math.min(MAX_LIFT, body.y + body.h * BRUSH_HEIGHT - d.y - half));
+    l.ms = Math.max(MIN_CATCH_UP_MS, (lead / (speed * TILE)) * 1000);
+  }
+
+  /** Para que lado foi o disparo desta gota: o que saiu mais perto de onde ela apareceu, à frente do corpo; 0 = nenhum. */
+  private facingOf(d: Positioned & { slot: number }, half: number, now: number): number {
+    let facing = 0;
+    let best = Infinity;
+    for (const s of this.shots.get(d.slot) ?? []) {
+      const ahead = (d.x + half - (s.x + s.w / 2)) * s.facing;
+      const off = Math.abs(d.y + half - (s.y + s.h * BRUSH_HEIGHT));
+      if (now - s.t >= SHOT_MEMORY_MS || ahead < -TILE / 2 || ahead > 4 * TILE || off > TILE || ahead + off >= best) continue;
+      facing = s.facing;
+      best = ahead + off;
+    }
+    return facing;
   }
 }

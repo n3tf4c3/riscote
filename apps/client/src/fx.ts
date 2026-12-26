@@ -49,10 +49,18 @@ export class Effects {
   private waves: Wave[] = [];
   /** Pedido de chacoalhar a tela, atendido pela cena: [duração em ms, intensidade]. */
   shakeRequest: [number, number] | null = null;
+  private drift: [number, number] = [0, 0];
+
+  /** O que `emit` soltar já nasce com a velocidade (px/s) de quem soltou: correndo, o respingo não fica para trás. */
+  moving(vx: number, vy: number, emit: () => void): void {
+    this.drift = [vx, vy];
+    emit();
+    this.drift = [0, 0];
+  }
 
   private add(p: Partial<Particle> & Pick<Particle, 'x' | 'y' | 'life'>): void {
     if (this.parts.length >= MAX_PARTICLES) this.parts.shift();
-    this.parts.push({ front: false, vx: 0, vy: 0, gravity: 0, age: 0, size: 1, grow: 0, color: 0x1f2433, alpha: 1, angle: 0, ...p });
+    this.parts.push({ front: false, gravity: 0, age: 0, size: 1, grow: 0, color: 0x1f2433, alpha: 1, angle: 0, ...p, vx: (p.vx ?? 0) + this.drift[0], vy: (p.vy ?? 0) + this.drift[1] });
   }
 
   shake(ms: number, intensity: number): void {
