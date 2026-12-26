@@ -1,11 +1,13 @@
 import './capa.css';
 import { GROUND, LEDGES, STAGE_H, STAGE_W, logoSvg, palcoSvg, pincelSvg } from './art/capa';
-import { POSES, runPose, type Pose } from './art/riscote';
+import { carregarPecas, pintarRiscote } from './art/boneco';
+import { RISCOTE_K } from './art/riscote';
 import { INK, BOIL } from './art/svg';
-import { artSize, boilKey, commonSpecs, rasterSvg, riscoteKey, tracaKey, type ArtSpec } from './art/textures';
+import { artSize, boilKey, commonSpecs, rasterSvg, tracaKey, type ArtSpec } from './art/textures';
 import { GIZ_JOGAVEL } from './art/giz';
 import { el } from './dom';
 import { PLAYER_COLORS } from './draw';
+import { Movimento } from './movimento';
 
 // Capa: a tela antes de entrar numa sala. Só enfeite; nenhuma regra do jogo passa por aqui.
 // A cena reaproveita os desenhos do jogo e roda num ciclo fixo: o riscote vermelho encharca a traça
@@ -18,8 +20,8 @@ const SHOTS = [3.2, 4.2, 5.2, 6.2];
 const SHOT_FLIGHT = 0.45;
 const SHOOTER_X = 150;
 const TRACA_X = 470;
-/** Altura da mão do riscote atirando acima dos pés, em unidades do palco. */
-const HAND = 83;
+/** Altura do pincel do riscote atirando acima dos pés, em unidades do palco. */
+const HAND = 48;
 
 interface Look {
   key: string;
@@ -31,24 +33,38 @@ interface Look {
   scale?: number;
 }
 
-type Actor = (t: number) => Look | null;
+/** Riscote no palco: onde está e o que acabou de fazer; o gesto sai do mesmo motor do jogo (movimento.ts). */
+interface Riscote {
+  slot: number;
+  x: number;
+  y: number;
+  flip?: boolean;
+  noAr?: boolean;
+  /** Segundos do ciclo desde o último tiro e o último chute. */
+  tiro?: number;
+  chute?: number;
+  /** Carga do tiro (0 a 1): o preparo antes de cada disparo. */
+  carga?: number;
+}
+
+type Actor = (t: number) => Look | Riscote | null;
 
 const lerp = (a: number, b: number, p: number) => a + (b - a) * Math.min(1, Math.max(0, p));
-
-/** Pose parada com piscada de vez em quando (cada boneco num compasso próprio). */
-function idle(t: number, offset: number): Pose {
-  return (t + offset) % 3.7 < 0.14 ? 'piscando' : 'parado';
-}
 
 /** Riscote que atira na traça, corre para chutar a bola e volta. */
 const shooter: Actor = (t) => {
   const c = t % CYCLE;
-  const key = (pose: Pose) => riscoteKey(0, pose);
-  if (c >= 6.8 && c < 7.5) return { key: key(runPose(Math.floor(c * 12))), x: lerp(SHOOTER_X, 390, (c - 6.8) / 0.7), y: GROUND };
-  if (c >= 7.5 && c < 7.9) return { key: key('atirando'), x: 390, y: GROUND };
-  if (c >= 7.9 && c < 8.9) return { key: key(runPose(Math.floor(c * 12))), x: lerp(390, SHOOTER_X, c - 7.9), y: GROUND, flip: true };
-  const shooting = SHOTS.some((s) => c >= s - 0.1 && c < s + 0.35);
-  return { key: key(shooting ? 'atirando' : idle(t, 0.4)), x: SHOOTER_X, y: GROUND };
+  const base = { slot: 0, y: GROUND, chute: c - 7.38 };
+  if (c >= 6.8 && c < 7.9) return { ...base, x: lerp(SHOOTER_X, 390, (c - 6.8) / 0.6) };
+  if (c >= 7.9 && c < 8.9) return { ...base, x: lerp(390, SHOOTER_X, c - 7.9), flip: true };
+  const ultimo = SHOTS.filter((s) => c >= s).at(-1);
+  const proximo = SHOTS.find((s) => c < s);
+  return {
+    ...base,
+    x: SHOOTER_X,
+    ...(ultimo === undefined ? {} : { tiro: c - ultimo }),
+    carga: proximo !== undefined && proximo - c < 0.35 ? 0.4 * (1 - (proximo - c) / 0.35) + 0.05 : 0,
+  };
 };
 
 const hitsAt = (c: number) => SHOTS.filter((s) => c >= s + SHOT_FLIGHT).length;
@@ -98,13 +114,11 @@ const bola: Actor = (t) => {
   return { key: 'bola', x, y: GROUND - 45, rot: ((x - TRACA_X) / 40) * (180 / Math.PI) };
 };
 
-/** Pulinho no lugar: sobe com a pose de pulo e desce com a de queda. */
+/** Pulinho no lugar. */
 function hopper(slot: number, x: number, y: number, period: number, offset: number): Actor {
   return (t) => {
-    const c = (t + offset) % period;
-    if (c >= 0.8) return { key: riscoteKey(slot, 'parado'), x, y };
-    const p = c / 0.8;
-    return { key: riscoteKey(slot, p < 0.5 ? 'pulando' : 'caindo'), x, y: y - 280 * p * (1 - p) };
+    const p = ((t + offset) % period) / 0.8;
+    return p >= 1 ? { slot, x, y } : { slot, x, y: y - 280 * p * (1 - p), noAr: true };
   };
 }
 
@@ -115,18 +129,12 @@ function pacer(slot: number, x0: number, x1: number, y: number): Actor {
   return (t) => {
     const c = t % (2 * (run + rest));
     const going = c < run + rest;
-    const k = going ? c : c - run - rest;
-    if (k >= run) return { key: riscoteKey(slot, idle(t, slot)), x: going ? x1 : x0, y, flip: going };
-    return { key: riscoteKey(slot, runPose(Math.floor(t * 12))), x: going ? lerp(x0, x1, k / run) : lerp(x1, x0, k / run), y, flip: !going };
+    const k = Math.min(1, (going ? c : c - run - rest) / run);
+    return { slot, x: going ? lerp(x0, x1, k) : lerp(x1, x0, k), y, flip: k < 1 ? !going : going };
   };
 }
 
-const standing = (slot: number, x: number, y: number, flip: boolean, offset: number): Actor => (t) => ({
-  key: riscoteKey(slot, idle(t, offset)),
-  x,
-  y,
-  flip,
-});
+const standing = (slot: number, x: number, y: number, flip: boolean): Actor => () => ({ slot, x, y, flip });
 
 const saltador: Actor = (t) => {
   const c = t % 1.5;
@@ -150,10 +158,10 @@ const ACTORS: Actor[] = [
   borrao,
   saltador,
   pote,
-  standing(2, 120, LEDGES.esquerda.y, false, 1.7),
+  standing(2, 120, LEDGES.esquerda.y, false),
   hopper(3, 250, LEDGES.esquerda.y, 1.9, 0),
   pacer(1, 800, 920, LEDGES.direita.y),
-  standing(4, 720, LEDGES.direita.y, true, 2.6),
+  standing(4, 720, LEDGES.direita.y, true),
   traca,
   tracaSoak,
   shooter,
@@ -166,7 +174,6 @@ const ACTORS: Actor[] = [
 function usedKeys(): string[] {
   const base = ['traca-tinta', 'gota', 'bola', 'saltador', 'saltador-ar', 'item-1', 'borrao', 'respingo-azul-0', 'respingo-azul-1'];
   for (let f = 0; f < 3; f++) base.push(tracaKey(f));
-  for (let slot = 0; slot < PLAYER_COLORS.length; slot++) for (const pose of POSES) base.push(riscoteKey(slot, pose));
   return base;
 }
 
@@ -221,7 +228,39 @@ function mount(): void {
         .catch(() => undefined),
     );
   }
+  let pecas: Awaited<ReturnType<typeof carregarPecas>> | null = null;
+  jobs.push(
+    carregarPecas(PLAYER_COLORS, RISCOTE_K * SCALE * unit)
+      .then((p) => (pecas = p))
+      .catch(() => undefined),
+  );
   ready = Promise.all(jobs);
+
+  // Cada riscote do palco anda pelo motor do jogo, com a velocidade medida entre um quadro e outro.
+  const vivos = new Map<number, { mov: Movimento; x: number; y: number; t: number }>();
+  const pintar = (c: CanvasRenderingContext2D, r: Riscote, t: number, px: number, above: number) => {
+    let v = vivos.get(r.slot);
+    if (!v) vivos.set(r.slot, (v = { mov: new Movimento(r.slot), x: r.x, y: r.y, t }));
+    const dt = t - v.t;
+    const vel = (d: number) => (dt > 0 && dt < 0.25 ? d / SCALE / dt : 0);
+    const now = t * 1000;
+    const quadro = v.mov.passo({
+      now, x: r.x / SCALE, vx: vel(r.x - v.x), vy: vel(r.y - v.y), onGround: !r.noAr, down: false, facing: r.flip ? -1 : 1,
+      shotAt: r.tiro === undefined ? -Infinity : now - r.tiro * 1000,
+      kickAt: r.chute === undefined || r.chute < 0 ? -Infinity : now - r.chute * 1000,
+      shotBig: false, charge: r.carga ?? 0, cheerUntil: -Infinity,
+    });
+    v.x = r.x;
+    v.y = r.y;
+    v.t = t;
+    if (!pecas) return;
+    const k = RISCOTE_K * SCALE * px;
+    c.save();
+    c.translate(r.x * px, (r.y + above) * px);
+    c.scale((r.flip ? -k : k) * quadro.sx, k * quadro.sy);
+    pintarRiscote(c, pecas, r.slot, PLAYER_COLORS[r.slot]!, quadro.postura, quadro.detalhes);
+    c.restore();
+  };
 
   render = (t) => {
     if (!ctx) return;
@@ -239,6 +278,10 @@ function mount(): void {
     const v = Math.floor(t * 9) % BOIL;
     for (const actor of ACTORS) {
       const look = actor(t);
+      if (look && 'slot' in look) {
+        pintar(ctx, look, t, px, above);
+        continue;
+      }
       const spec = look && art(look.key, v);
       // Variação ainda a caminho: vale a 0.
       const bitmap = look && spec && (bitmaps.get(spec.key) ?? bitmaps.get(look.key));

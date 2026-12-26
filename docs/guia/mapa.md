@@ -20,6 +20,7 @@ Regra completa da área; o resumo do que vale para qualquer tarefa está no `AGE
 | Entrada: modos de teclas, gamepad, controles de toque (direcional e botões) e o desenho deles | `apps/client/src/input.ts`, `toque.ts`, `toque.css`, `art/toque.ts` |
 | Capa (tela antes de entrar numa sala): logotipo, cena animada, cartão do menu | `apps/client/src/capa.ts`, `capa.css`, `art/capa.ts` |
 | Arte, animação e efeitos do cliente | `apps/client/src/art/`, `anim.ts`, `fx.ts` |
+| Riscotes articulados: peças, postura de cada instante e desenho no canvas | `apps/client/src/art/riscote.ts`, `movimento.ts`, `art/boneco.ts` |
 | Visual de cada capítulo (tema do cenário, pele dos inimigos, chefe) | `apps/client/src/art/capitulos.ts`, `art/pele.ts` (interfaces `Pele` e `PeleChefe`), `art/pele-floresta.ts`, `art/chefe-apontador.ts`, `art/pele-biblioteca.ts`, `art/chefe-calhamaco.ts`, `art/pele-jardim.ts`, `art/chefe-regador.ts`, `art/pele-oficina.ts`, `art/chefe-lapiseira.ts`, `art/pele-castelo.ts`, `art/chefe-dragao.ts` |
 | Acabamento de giz de cera nos cenários, no papel da página e no palco da capa | `apps/client/src/art/giz.ts` (`aplicarGiz`, `comTremor`, `gizPapelUrl`, `GIZ_*`); `textures.ts` (`ArtSpec.giz`), `main.ts`, `capa.ts` |
 | Cenários em camadas (parallax, recorte da frente, base dos tubos) e o ambiente animado | `apps/client/src/art/arena.ts` (`Cenario`), `art/celulas.ts`, `art/floresta.ts`, `biblioteca.ts`, `jardim.ts`, `oficina.ts`, `castelo.ts`; `apps/client/src/ambiente.ts` |

@@ -44,7 +44,7 @@ import { OnlineScene } from './OnlineScene';
 import { bindRecords, bindRecordsBoard } from './records';
 import { RES, commonSpecs, prepareArt } from './art/textures';
 import { PLAYER_COLORS } from './draw';
-import { CHARACTER_NAMES, riscoteSvg } from './art/riscote';
+import { CHARACTER_NAMES, DE_PE, RETRATO, SEM_DETALHES, riscoteSvg } from './art/riscote';
 import { hex } from './art/svg';
 import { setCover } from './capa';
 import { som } from './audio/som';
@@ -392,7 +392,7 @@ export function bootOnline(input: InputSource): void {
     button.type = 'button';
     const img = document.createElement('img');
     img.alt = '';
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(riscoteSvg(i, hex(color), 'parado'))}`;
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(riscoteSvg(i, hex(color), DE_PE, SEM_DETALHES, RETRATO))}`;
     button.append(img, Object.assign(document.createElement('small'), { textContent: CHARACTER_NAMES[i] ?? '' }));
     button.title = CHARACTER_NAMES[i] ?? '';
     button.setAttribute('aria-pressed', 'false');

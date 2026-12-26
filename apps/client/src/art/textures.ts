@@ -36,7 +36,7 @@ import { estilhacoSvg, estrelaSvg, flechaSvg, notaSvg } from './castelo-poderes'
 import { aviaoVooSvg, torreaoAbertoSvg } from './pele-castelo';
 import { itemSvg } from './items';
 import { auraEstrelaSvg, auraProtecaoSvg } from './auras';
-import { PLAYER_GLOWS, POSES, riscoteSvg, type Pose } from './riscote';
+import { PLAYER_GLOWS } from './riscote';
 import { PELE_CADERNO, type Pele } from './pele';
 import { BOIL, INK, hex } from './svg';
 
@@ -91,10 +91,6 @@ export function boilKey(key: string, v: number): string {
 /** As `BOIL` variações de um desenho, todas com o mesmo tamanho e apoio. */
 function boiled(key: string, make: (variant: number) => string, k: number, ax: number, ay: number): ArtSpec[] {
   return Array.from({ length: BOIL }, (_, v) => spec(boilKey(key, v), make(v), k, ax, ay));
-}
-
-export function riscoteKey(slot: number, pose: Pose): string {
-  return `riscote-${slot}-${pose}`;
 }
 
 /** Bolha de proteção do modo fácil, na cor de cada jogador. */
@@ -219,11 +215,10 @@ export function poderesCasteloSpecs(): ArtSpec[] {
   );
 }
 
-/** Riscotes, inimigos (na pele do capítulo), itens e efeitos. */
+/** Inimigos (na pele do capítulo), auras, itens e efeitos; os riscotes são articulados e ficam em `boneco.ts`. */
 export function commonSpecs(playerColors: readonly number[], pele: Pele = PELE_CADERNO): ArtSpec[] {
   const specs: ArtSpec[] = [];
   playerColors.forEach((color, slot) => {
-    for (const pose of POSES) specs.push(...boiled(riscoteKey(slot, pose), (v) => riscoteSvg(slot, hex(color), pose, v), 0.11, 100, 290));
     specs.push(...boiled(protecaoKey(slot), (v) => auraProtecaoSvg(hex(color), PLAYER_GLOWS[slot] ?? hex(color), v), AURA_K, 0, 0));
   });
   specs.push(...boiled('aura-estrela', auraEstrelaSvg, AURA_K, 0, 0));
