@@ -93,6 +93,18 @@ describe('gota desenhada na ponta do pincel', () => {
     }
   });
 
+  it('atirando para um lado e logo para o outro, cada gota sai para o lado em que voa', () => {
+    const erradas: string[] = [];
+    for (const atraso of [0, 1, 3, 6, 9]) for (let vira = 21; vira <= 44; vira++) for (let solta = vira + 1; solta <= vira + 40; solta++) {
+      const botoes = (t: number) => (t < vira ? BTN_RIGHT : BTN_LEFT) | (t === 19 || t === solta - 1 ? BTN_ATTACK : 0);
+      for (const g of jogar(atraso, botoes, 25 * TILE, 110)) {
+        const voo = Math.sign(g.at(-1)!.real - g[0]!.real);
+        if (voo && g.some((q) => (q.x - q.real) * voo < -0.01)) erradas.push(`atraso ${atraso}, vira ${vira}, solta ${solta}, voo ${voo}`);
+      }
+    }
+    expect(erradas).toEqual([]);
+  });
+
   it('gota de quem não joga nesta tela fica onde o servidor mandou', () => {
     const d = { id: '7', slot: 2, x: 100, y: 50 };
     expect(new ShotLaunches().place([d], 0, new Map(), () => false)).toEqual([d]);

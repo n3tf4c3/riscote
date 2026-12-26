@@ -1,6 +1,6 @@
 import { stepDowned, stepPlayer, type PlayerState } from './physics.ts';
 import type { Arena } from './arena.ts';
-import { TILE, type MovementParams } from './params.ts';
+import { TICK_DT, TILE, type MovementParams } from './params.ts';
 import type { InputMessage, NetPlayer } from './protocol.ts';
 import { RULES } from './world.ts';
 
@@ -188,6 +188,8 @@ const CATCH_UP_BIG = 0.25;
 const MIN_CATCH_UP_MS = 150;
 const MAX_LEAD = 2.5 * TILE;
 const MAX_LIFT = TILE;
+/** Diferença, em pixels, abaixo da qual dois disparos explicam a gota igualmente bem: vale o mais antigo. */
+const TIE = 0.25 * TILE;
 
 /**
  * Desenho das gotas de quem joga nesta tela. O boneco é previsto na hora, mas a gota só aparece depois da ida e
@@ -245,17 +247,29 @@ export class ShotLaunches {
     l.ms = Math.max(MIN_CATCH_UP_MS, (lead / (speed * TILE)) * 1000);
   }
 
-  /** Para que lado foi o disparo desta gota: o que saiu mais perto de onde ela apareceu, à frente do corpo; 0 = nenhum. */
-  private facingOf(d: Positioned & { slot: number }, half: number, now: number): number {
-    let facing = 0;
+  /**
+   * Para que lado foi o disparo desta gota; 0 = nenhum. Quem corre, vira e atira de novo tem dois disparos saindo quase
+   * do mesmo ponto: vale o que explica melhor onde ela apareceu. As gotas chegam na ordem dos tiros, então o disparo
+   * usado e os anteriores a ele não servem para outra.
+   */
+  private facingOf(d: Positioned & { slot: number; big?: boolean }, half: number, now: number): number {
+    const shots = this.shots.get(d.slot) ?? [];
+    // Onde o servidor a cria, a partir do centro do corpo, mais o voo até o primeiro estado (1 ou 2 ticks).
+    const birth = d.big ? half * 0.4 : half;
+    const flown = (d.big ? RULES.chargeSpeed : RULES.dropSpeed) * TILE * TICK_DT * 1.5;
+    let found = -1;
     let best = Infinity;
-    for (const s of this.shots.get(d.slot) ?? []) {
+    shots.forEach((s, i) => {
       const ahead = (d.x + half - (s.x + s.w / 2)) * s.facing;
       const off = Math.abs(d.y + half - (s.y + s.h * BRUSH_HEIGHT));
-      if (now - s.t >= SHOT_MEMORY_MS || ahead < -TILE / 2 || ahead > 4 * TILE || off > TILE || ahead + off >= best) continue;
-      facing = s.facing;
-      best = ahead + off;
-    }
+      const miss = Math.abs(ahead - s.w / 2 - birth - flown) + off;
+      if (now - s.t >= SHOT_MEMORY_MS || ahead < -TILE / 2 || ahead > 4 * TILE || off > TILE || miss > best - TIE) return;
+      found = i;
+      best = miss;
+    });
+    if (found < 0) return 0;
+    const { facing } = shots[found]!;
+    this.shots.set(d.slot, shots.slice(found + 1));
     return facing;
   }
 }
